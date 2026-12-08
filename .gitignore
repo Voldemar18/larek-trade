@@ -44,3 +44,6 @@ application-local.properties
 
 # локальные настройки npm (пути кэша)
 .npmrc
+
+# Скриншоты отладочных прогонов
+frontend/screenshots/
