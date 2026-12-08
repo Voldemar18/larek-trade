@@ -70,7 +70,7 @@ public abstract class AbstractIntegrationTest {
                 TRUNCATE TABLE notification, financial_transaction, sale_item, sale,
                                supply_item, supply, warehouse_item, warehouse,
                                store_product, automation_settings, store_upgrade,
-                               demand_history, customer_activity, store, game_progress, player
+                               demand_history, customer_activity, store_fixture, store, game_progress, player
                 RESTART IDENTITY CASCADE
                 """);
     }

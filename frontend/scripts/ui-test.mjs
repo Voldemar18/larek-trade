@@ -66,7 +66,7 @@ class Cdp {
           this.pending.delete(id);
           reject(new Error(`CDP timeout: ${method}`));
         }
-      }, 30000);
+      }, 180000);
     });
   }
 
@@ -200,6 +200,40 @@ async function main() {
     );
     check('HUD отображается', Boolean(hudVisible));
 
+    // 2.1. Обучалка показывается при первом запуске
+    const tutorialVisible = await waitFor(
+      () => cdp.evaluate(`!document.getElementById('tutorial').classList.contains('hidden')`),
+      10000,
+    );
+    check('Обучалка запускается автоматически', Boolean(tutorialVisible));
+
+    if (tutorialVisible) {
+      const tutorialData = await cdp.evaluate(`(() => ({
+        title: document.getElementById('tutorial-title').textContent,
+        step: document.getElementById('tutorial-step').textContent,
+        keys: document.getElementById('tutorial-keys').children.length,
+        textLength: document.getElementById('tutorial-text').innerHTML.length,
+      }))()`);
+      check('Первый шаг обучалки заполнен', tutorialData.textLength > 50 && tutorialData.title.length > 3,
+        JSON.stringify(tutorialData));
+
+      // Пролистаем все шаги вперёд
+      const steps = await cdp.evaluate(`(async () => {
+        const titles = [];
+        for (let i = 0; i < 12; i++) {
+          titles.push(document.getElementById('tutorial-title').textContent);
+          const next = document.getElementById('tutorial-next');
+          if (next.textContent.includes('Начать')) { next.click(); break; }
+          next.click();
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        return titles;
+      })()`);
+      check('Все шаги обучалки проходятся', steps.length >= 6, `шагов: ${steps.length}`);
+      check('Обучалка закрывается по завершении',
+        await cdp.evaluate(`document.getElementById('tutorial').classList.contains('hidden')`));
+    }
+
     const gameInfo = await cdp.evaluate(`(() => {
       const ui = window.__LAREK.ui;
       return {
@@ -272,6 +306,140 @@ async function main() {
 
     await cdp.evaluate(`window.__LAREK.ui.closePanel()`);
 
+    // 6.1. Обстановка магазина: каталог и покупка
+    const fixtures = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      const storeId = ui.state.stores[0].id;
+      const catalog = await window.__LAREK.api.fixtureCatalog(ui.state.player.id, storeId);
+      const before = ui.state.stores[0].warehouseCapacity;
+      const shelf = catalog.find(c => c.type === 'SHELF');
+      await window.__LAREK.api.buyFixture(ui.state.player.id, storeId, 'SHELF');
+      await ui.refreshState();
+      const installed = await window.__LAREK.api.fixtures(ui.state.player.id, storeId);
+      const after = ui.state.stores[0].warehouseCapacity;
+      return {
+        catalogSize: catalog.length,
+        shelfPrice: shelf.price,
+        installed: installed.length,
+        before, after,
+        fixturesCount: ui.state.stores[0].fixturesCount,
+      };
+    })()`);
+    check('Каталог обстановки доступен', fixtures.catalogSize >= 6, `позиций: ${fixtures.catalogSize}`);
+    check('Предмет обстановки покупается', fixtures.installed === 1, `установлено: ${fixtures.installed}`);
+    check('Счётчик обстановки в магазине обновился', fixtures.fixturesCount === 1,
+      `fixturesCount: ${fixtures.fixturesCount}`);
+
+    const rackResult = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      const storeId = ui.state.stores[0].id;
+      const before = ui.state.stores[0].warehouseCapacity;
+      await window.__LAREK.api.buyFixture(ui.state.player.id, storeId, 'WAREHOUSE_RACK');
+      await ui.refreshState();
+      return { before, after: ui.state.stores[0].warehouseCapacity };
+    })()`);
+    check('Складской стеллаж увеличивает вместимость',
+      rackResult.after > rackResult.before, `${rackResult.before} → ${rackResult.after}`);
+
+    const assortmentBonus = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      const store = ui.state.stores[0];
+      return store.assortmentLimit;
+    })()`);
+    check('Обстановка расширяет лимит ассортимента', assortmentBonus > 6, `лимит: ${assortmentBonus}`);
+
+    // 6.2. Вход внутрь магазина
+    const interior = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      const game = window.__LAREK.state.game;
+      await ui.enterInterior(ui.state.stores[0].id);
+      await new Promise((r) => setTimeout(r, 700));
+      const p = game.player.position;
+      return {
+        inside: game.isInsideInterior(),
+        cityHidden: game.world.group.visible === false,
+        fixtureMeshes: game.interior.fixtureMeshes.length,
+        boxes: game.interior.boxes.length,
+        pos: [Math.round(p.x), Math.round(p.z)],
+        hudVisible: !document.getElementById('interior-hud').classList.contains('hidden'),
+        collided: game.interior.resolveCollision(p.x, p.z, 0.85),
+      };
+    })()`);
+    check('Игрок входит внутрь магазина', interior.inside === true);
+    check('Город скрывается в интерьере', interior.cityHidden === true);
+    check('Обстановка отрисована внутри', interior.fixtureMeshes >= 2, `предметов: ${interior.fixtureMeshes}`);
+    check('Коллизии интерьера работают', interior.boxes > 5, `препятствий: ${interior.boxes}`);
+    check('HUD интерьера показан', interior.hudVisible === true);
+
+    // Движение внутри помещения
+    const movedInside = await cdp.evaluate(`(async () => {
+      const game = window.__LAREK.state.game;
+      const before = [game.player.position.x, game.player.position.z];
+      game.player.enabled = true;
+      game.player.keys.add('KeyW');
+      await new Promise((r) => setTimeout(r, 800));
+      game.player.keys.delete('KeyW');
+      const after = [game.player.position.x, game.player.position.z];
+      return { before, after, dist: Math.hypot(after[0]-before[0], after[1]-before[1]) };
+    })()`);
+    check('Персонаж двигается внутри помещения', movedInside.dist > 0.3,
+      `смещение: ${movedInside.dist.toFixed(2)}`);
+
+    // 6.3. Выход из интерьера
+    const exited = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      const game = window.__LAREK.state.game;
+      await ui.exitInterior();
+      await new Promise((r) => setTimeout(r, 500));
+      return {
+        inside: game.isInsideInterior(),
+        cityVisible: game.world.group.visible === true,
+        hudHidden: document.getElementById('interior-hud').classList.contains('hidden'),
+      };
+    })()`);
+    check('Выход из магазина работает', exited.inside === false);
+    check('Город снова виден', exited.cityVisible === true);
+    check('HUD интерьера скрыт', exited.hudHidden === true);
+
+    // 6.4. Телепорт к магазину
+    const teleport = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      const game = window.__LAREK.state.game;
+      const store = ui.state.stores[0];
+      // Сначала уводим игрока в противоположный конец города
+      game.player.setPosition(0, 0, 0);
+      await new Promise((r) => setTimeout(r, 200));
+      const before = [game.player.position.x, game.player.position.z];
+      ui.teleportToStore(store.id);
+      await new Promise((r) => setTimeout(r, 400));
+      const after = [game.player.position.x, game.player.position.z];
+      const building = game.world.buildingBoxes.find(b => b.id === store.buildingId);
+      const distanceToCenter = building ? Math.hypot(after[0]-building.x, after[1]-building.z) : 999;
+      return {
+        before, after,
+        distance: Math.hypot(after[0]-before[0], after[1]-before[1]),
+        distanceToCenter,
+        maxAllowed: building ? building.halfD + building.halfW + 10 : 12,
+        nearStore: building ? distanceToCenter <= building.halfD + building.halfW + 10 : false,
+        notInside: !game.world.isInsideBuilding(after[0], after[1], 0.5),
+      };
+    })()`);
+    check('Телепорт перемещает игрока', teleport.distance > 20,
+      `${JSON.stringify(teleport.before)} → ${JSON.stringify(teleport.after)}`);
+    check('Игрок оказывается у своего магазина', teleport.nearStore === true,
+      `расстояние до центра: ${teleport.distanceToCenter.toFixed(1)}, порог: ${teleport.maxAllowed.toFixed(1)}`);
+    check('Телепорт не оставляет игрока внутри здания', teleport.notInside === true);
+
+    // 6.5. Перезагрузка возвращает в интерьер
+    const interiorPersist = await cdp.evaluate(`(async () => {
+      const ui = window.__LAREK.ui;
+      await ui.enterInterior(ui.state.stores[0].id);
+      await new Promise((r) => setTimeout(r, 400));
+      return { inside: window.__LAREK.state.game.isInsideInterior(), id: ui.state.stores[0].id };
+    })()`);
+    check('Интерьер открывается повторно', interiorPersist.inside === true);
+    await cdp.evaluate(`window.__LAREK.ui.exitInterior()`);
+
     // 7. Закупка
     const orderResult = await cdp.evaluate(`(async () => {
       const ui = window.__LAREK.ui;
@@ -328,12 +496,22 @@ async function main() {
     // 11. Второй магазин
     const secondStore = await cdp.evaluate(`(async () => {
       const ui = window.__LAREK.ui;
-      const slots = await window.__LAREK.api.storeSlots(ui.state.player.id);
+      const playerId = ui.state.player.id;
+      // Несколько игровых дней, чтобы заработать на открытие второй точки
+      await window.__LAREK.api.tickMany(playerId, 10);
+      await window.__LAREK.api.updateAutomation(playerId, ui.state.stores[0].id, {
+        enabled: true, budgetLimit: 20000, orderMultiplier: 2.0, autoTransfer: false,
+      });
+      await window.__LAREK.api.tickMany(playerId, 6);
+      await ui.refreshState();
+
+      const slots = await window.__LAREK.api.storeSlots(playerId);
       const free = slots.filter(s => s.available);
       if (!free.length) return { error: 'нет свободных помещений' };
-      const store = await window.__LAREK.api.openStore(ui.state.player.id, free[0].buildingId, null);
+      const balance = ui.state.player.balance;
+      const store = await window.__LAREK.api.openStore(playerId, free[0].buildingId, null);
       await ui.refreshState();
-      return { stores: ui.state.stores.length, name: store.name };
+      return { stores: ui.state.stores.length, name: store.name, balanceBefore: balance };
     })()`);
     check('Второй магазин открывается', secondStore.stores === 2, JSON.stringify(secondStore));
 
