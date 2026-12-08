@@ -14,6 +14,7 @@ public record PlayerDto(
         double x,
         double y,
         double z,
-        double cameraYaw
+        double cameraYaw,
+        Long insideStoreId
 ) {
 }

@@ -182,6 +182,30 @@ public class PlayerService {
         return toDto(player);
     }
 
+    /**
+     * Игрок входит в свой магазин: сохраняем, что он внутри, чтобы после
+     * перезагрузки страницы вернуть его в тот же интерьер.
+     */
+    public PlayerDto enterStore(Long playerId, Long storeId) {
+        Player player = requirePlayer(playerId);
+        Store store = storeRepository.findByIdAndPlayerId(storeId, playerId)
+                .orElseThrow(() -> ApiException.notFound("STORE_NOT_FOUND", "Магазин не найден"));
+        player.setInsideStore(store);
+        player.setLastPlayedAt(Instant.now());
+        playerRepository.save(player);
+        return toDto(player);
+    }
+
+    /**
+     * Игрок выходит из магазина обратно в город.
+     */
+    public PlayerDto exitStore(Long playerId) {
+        Player player = requirePlayer(playerId);
+        player.setInsideStore(null);
+        player.setLastPlayedAt(Instant.now());
+        playerRepository.save(player);
+        return toDto(player);
+    }
     public PlayerDto toDto(Player player) {
         District district = player.getCurrentDistrict();
         return new PlayerDto(player.getId(), player.getName(), Money.of(player.getBalance()),
@@ -189,6 +213,7 @@ public class PlayerService {
                 district != null ? district.getId() : null,
                 district != null ? district.getCode() : null,
                 player.getPositionX().doubleValue(), player.getPositionY().doubleValue(),
-                player.getPositionZ().doubleValue(), player.getCameraYaw().doubleValue());
+                player.getPositionZ().doubleValue(), player.getCameraYaw().doubleValue(),
+                player.getInsideStore() != null ? player.getInsideStore().getId() : null);
     }
 }

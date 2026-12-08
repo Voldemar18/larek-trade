@@ -54,6 +54,18 @@ public class PlayerController {
         return playerService.updatePosition(playerId, request);
     }
 
+    @PostMapping("/{playerId}/stores/{storeId}/enter")
+    @Operation(summary = "Войти внутрь магазина")
+    public PlayerDto enter(@PathVariable Long playerId, @PathVariable Long storeId) {
+        return playerService.enterStore(playerId, storeId);
+    }
+
+    @PostMapping("/{playerId}/exit-interior")
+    @Operation(summary = "Выйти из магазина в город")
+    public PlayerDto exit(@PathVariable Long playerId) {
+        return playerService.exitStore(playerId);
+    }
+
     @PostMapping("/{playerId}/withdraw")
     @Operation(summary = "Вывести средства из оборота")
     public PlayerDto withdraw(@PathVariable Long playerId, @Valid @RequestBody WithdrawRequest request) {
