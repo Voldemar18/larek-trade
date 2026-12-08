@@ -1,0 +1,28 @@
+spring:
+  datasource:
+    url: ${TEST_DB_URL:jdbc:postgresql://localhost:55432/larek_test}
+    username: ${TEST_DB_USERNAME:larek}
+    password: ${TEST_DB_PASSWORD:larek}
+    hikari:
+      maximum-pool-size: 6
+      minimum-idle: 1
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    clean-disabled: false
+    locations: classpath:db/migration
+
+game:
+  clock:
+    enabled: false
+  security:
+    api-key: ""
+
+logging:
+  level:
+    root: WARN
+    com.larek.trade: INFO
+    org.flywaydb: WARN
