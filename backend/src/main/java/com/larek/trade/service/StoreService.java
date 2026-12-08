@@ -73,6 +73,7 @@ public class StoreService {
     private final FinanceService financeService;
     private final NotificationService notificationService;
     private final ProgressService progressService;
+    private final FixtureService fixtureService;
 
     public StoreService(StoreRepository storeRepository,
                         CityBuildingRepository buildingRepository,
@@ -87,7 +88,8 @@ public class StoreService {
                         WarehouseService warehouseService,
                         FinanceService financeService,
                         NotificationService notificationService,
-                        ProgressService progressService) {
+                        ProgressService progressService,
+                        FixtureService fixtureService) {
         this.storeRepository = storeRepository;
         this.buildingRepository = buildingRepository;
         this.playerRepository = playerRepository;
@@ -102,6 +104,7 @@ public class StoreService {
         this.financeService = financeService;
         this.notificationService = notificationService;
         this.progressService = progressService;
+        this.fixtureService = fixtureService;
     }
 
     @Transactional(readOnly = true)
@@ -270,9 +273,12 @@ public class StoreService {
         warehouseService.ensureItem(store.getId(), product);
     }
 
+    /**
+     * Лимит ассортимента: база + улучшения + обстановка зала (стеллажи и касса).
+     */
     public int assortmentLimit(Long storeId) {
         int upgrades = upgradeRepository.countByStoreIdAndType(storeId, UpgradeType.ASSORTMENT);
-        return BASE_ASSORTMENT_LIMIT + upgrades * ASSORTMENT_PER_UPGRADE;
+        return BASE_ASSORTMENT_LIMIT + upgrades * ASSORTMENT_PER_UPGRADE + fixtureService.assortmentBonus(storeId);
     }
 
     @Transactional(readOnly = true)
@@ -434,6 +440,9 @@ public class StoreService {
                 .toList();
     }
 
+    private int fixtureRepositoryCount(Long storeId) {
+        return fixtureService.count(storeId);
+    }
     public StoreDto toDto(Store store) {
         Long warehouseStoreId = store.getId();
         int stockUnits = (int) warehouseService.totalUnits(warehouseStoreId);
@@ -454,6 +463,7 @@ public class StoreService {
                 store.getBuilding() != null ? store.getBuilding().getX().doubleValue() : 0,
                 store.getBuilding() != null ? store.getBuilding().getZ().doubleValue() : 0,
                 revenueToday, revenueTotal, products, lowStock, automation,
+                fixtureRepositoryCount(store.getId()), assortmentLimit(store.getId()),
                 store.getBuilding() != null ? store.getBuilding().getColor() : "#66d9a3");
     }
 }

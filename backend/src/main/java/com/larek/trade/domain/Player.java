@@ -50,6 +50,10 @@ public class Player {
     @Column(name = "camera_yaw", nullable = false, precision = 10, scale = 4)
     private BigDecimal cameraYaw = BigDecimal.ZERO;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "inside_store_id")
+    private Store insideStore;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 

@@ -24,6 +24,8 @@ public record StoreDto(
         int productsCount,
         int lowStockCount,
         boolean automationEnabled,
+        int fixturesCount,
+        int assortmentLimit,
         String color
 ) {
 }
