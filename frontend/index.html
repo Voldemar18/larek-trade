@@ -104,6 +104,19 @@
         <kbd>E</kbd> <span id="interact-text">Взаимодействовать</span>
       </div>
 
+      <div class="interior-hud hidden" id="interior-hud">
+        <div class="interior-title">Вы внутри: <b id="interior-store-name">Магазин</b></div>
+        <div class="interior-stats">
+          <span>Обстановка: <b id="interior-fixtures">0</b></span>
+          <span>Ассортимент: <b id="interior-assortment">0</b></span>
+        </div>
+        <div class="row-actions">
+          <button class="btn btn-sm" id="interior-setup">Обустроить зал</button>
+          <button class="btn btn-sm" id="interior-back">Панель магазина</button>
+          <button class="btn btn-sm btn-ghost" id="interior-exit">Выйти в город</button>
+        </div>
+      </div>
+
       <div class="crosshair"></div>
       <div class="hint-bar">
         <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> движение</span>
@@ -139,9 +152,30 @@
             <button class="btn btn-block" data-panel="finance">Финансы</button>
             <button class="btn btn-block" data-panel="progress">Развитие бизнеса</button>
             <button class="btn btn-block" data-panel="notifications">Уведомления</button>
+            <button class="btn btn-block" id="btn-tutorial">Обучение управлению</button>
             <button class="btn btn-block" id="btn-resume">Продолжить</button>
           </div>
-          <p class="muted small">Управление: WASD — движение, мышь — камера, E — взаимодействие, Esc — пауза.</p>
+          <p class="muted small">Управление: WASD — движение, мышь — камера, E — взаимодействие, Esc — пауза.
+            Цифры 1–9 — быстрый переход к магазинам.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Пошаговая обучалка -->
+    <div id="tutorial" class="modal-root hidden">
+      <div class="tutorial-card">
+        <div class="tutorial-progress"><div id="tutorial-progress"></div></div>
+        <div class="tutorial-head">
+          <span class="tutorial-step" id="tutorial-step">1 / 8</span>
+          <button class="icon-btn" id="tutorial-skip" title="Пропустить">✕</button>
+        </div>
+        <h2 id="tutorial-title">Заголовок</h2>
+        <div class="tutorial-text" id="tutorial-text"></div>
+        <div class="tutorial-keys" id="tutorial-keys"></div>
+        <div class="tutorial-hint" id="tutorial-hint"></div>
+        <div class="tutorial-actions">
+          <button class="btn" id="tutorial-prev">Назад</button>
+          <button class="btn btn-primary" id="tutorial-next">Далее</button>
         </div>
       </div>
     </div>

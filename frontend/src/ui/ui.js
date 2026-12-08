@@ -21,6 +21,76 @@ const PANELS = {
   notifications: notificationsPanel,
 };
 
+const TUTORIAL_KEY = 'larek-tutorial-done';
+
+/**
+ * Пошаговая обучалка. Показывается при первом запуске и доступна
+ * из меню по кнопке «?». Каждый шаг объясняет одно действие.
+ */
+const TUTORIAL_STEPS = [
+  {
+    title: 'Добро пожаловать в город',
+    html: `Вы — начинающий предприниматель. У вас есть <b>45 000 ₽</b> и один
+      <b>стартовый ларёк</b> в Старом городе.
+      <br><br>Ваша цель — превратить ларёк в торговую сеть: закупать товар,
+      продавать его, открывать новые магазины и автоматизировать закупки.`,
+    hint: 'Город состоит из четырёх районов. У каждого свои цены, аренда и покупатели.',
+  },
+  {
+    title: 'Управление персонажем',
+    html: `Двигайтесь по городу и осматривайтесь. Камера следует за персонажем
+      от третьего лица.`,
+    keys: ['W', 'A', 'S', 'D', 'Shift', 'Пробел'],
+    hint: 'W A S D — движение, Shift — бег, Пробел — прыжок. Мышь поворачивает камеру (кликните по сцене), колесо меняет дистанцию.',
+  },
+  {
+    title: 'Подойдите к своему магазину',
+    html: `Найдите здание с <b>зелёной светящейся вывеской</b> — это ваш ларёк.
+      Подойдите к нему: снизу появится подсказка.`,
+    keys: ['E'],
+    hint: 'Клавиша E открывает панель управления магазином, когда вы рядом с объектом.',
+  },
+  {
+    title: 'Зайдите внутрь',
+    html: `В панели магазина откройте вкладку <b>«Обустройство»</b> и нажмите
+      <b>«Войти в магазин»</b>. Вы окажетесь внутри торгового зала, где можно
+      расставлять полки, холодильники и кассу.
+      <br><br>Выйти обратно — клавиша <b>E</b> у двери.`,
+    keys: ['Tab', 'E'],
+    hint: 'Tab открывает панель ближайшего магазина. Обстановка сразу влияет на экономику.',
+  },
+  {
+    title: 'Закупите товар',
+    html: `Откройте панель <b>«Поставщики»</b>, выберите поставщика, укажите
+      количество товара и нажмите <b>«Оформить заказ»</b>.
+      <br><br>Заказ приедет на склад магазина, деньги спишутся с баланса.`,
+    keys: ['M'],
+    hint: 'Клавиша M открывает панель магазинов. Каждый поставщик возит свой ассортимент.',
+  },
+  {
+    title: 'Настройте цены и остатки',
+    html: `Во вкладке <b>«Ассортимент»</b> задайте цену продажи: чем ниже цена
+      относительно эталонной, тем охотнее покупают.
+      <br><br>Во вкладке <b>«Склад»</b> настройте минимальный и максимальный запас —
+      это основа автоматизации.`,
+    hint: 'Минимальный остаток — порог, при котором сработает автозакупка.',
+  },
+  {
+    title: 'Включите автоматизацию',
+    html: `Во вкладке <b>«Автоматизация»</b> включите автозакупки и задайте лимит
+      бюджета. Система сама будет заказывать товар, когда он заканчивается.`,
+    hint: 'Автоматизация открывается со 2-го уровня бизнеса.',
+  },
+  {
+    title: 'Расширяйте сеть',
+    html: `В панели <b>«Магазины»</b> выберите свободное помещение и откройте
+      новый магазин. Кнопка <b>«Перейти»</b> телепортирует вас к любой точке сети.
+      <br><br>Развивайте бизнес, повышайте уровень и открывайте новые возможности!`,
+    keys: ['1', '2', '3'],
+    hint: 'Цифры 1–9 телепортируют к магазинам по порядку. Esc — пауза и меню.',
+  },
+];
+
 /**
  * Контроллер интерфейса: HUD, модальные панели, уведомления и действия.
  * Вся бизнес-логика остаётся на сервере, здесь только представление и вызовы API.
@@ -190,11 +260,28 @@ export class Ui {
     });
 
     qs('#btn-notifications')?.addEventListener('click', () => this.openPanel('notifications', {}));
-    qs('#btn-help')?.addEventListener('click', () => this.openHelp());
+    qs('#btn-help')?.addEventListener('click', () => this.startTutorial(true));
     qs('#btn-pause')?.addEventListener('click', () => this.togglePause(true));
     qs('#btn-resume')?.addEventListener('click', () => this.togglePause(false));
     qs('#mini-open')?.addEventListener('click', () => {
       this.openPanel('store', { storeId: this.activeStoreId, tab: 'overview' });
+    });
+
+    qs('#tutorial-next')?.addEventListener('click', () => this.nextTutorialStep());
+    qs('#tutorial-prev')?.addEventListener('click', () => this.prevTutorialStep());
+    qs('#tutorial-skip')?.addEventListener('click', () => this.finishTutorial());
+    qs('#interior-exit')?.addEventListener('click', () => this.exitInterior());
+    qs('#interior-setup')?.addEventListener('click', () => {
+      const storeId = this.game.insideStore?.id;
+      if (storeId) this.openPanel('store', { storeId, tab: 'interior' });
+    });
+    qs('#interior-back')?.addEventListener('click', () => {
+      const storeId = this.game.insideStore?.id;
+      if (storeId) this.openPanel('store', { storeId, tab: 'overview' });
+    });
+    qs('#btn-tutorial')?.addEventListener('click', () => {
+      this.togglePause(false);
+      this.startTutorial(true);
     });
 
     delegate(this.modalBody, '[data-action]', 'click', (event, target) => {
@@ -206,6 +293,16 @@ export class Ui {
     });
     delegate(this.modalBody, '[data-open-store]', 'click', (event, target) => {
       this.openPanel('store', { storeId: Number(target.dataset.openStore), tab: 'overview' });
+    });
+    delegate(this.modalBody, '[data-teleport]', 'click', (event, target) => {
+      this.teleportToStore(Number(target.dataset.teleport));
+    });
+    delegate(this.modalBody, '[data-enter-interior]', 'click', async (event, target) => {
+      try {
+        await this.enterInterior(Number(target.dataset.enterInterior));
+      } catch (error) {
+        this.errorToast(error);
+      }
     });
     delegate(this.modalBody, '[data-open-slot]', 'click', (event, target) => {
       this.openStoreAtSlot(Number(target.dataset.openSlot));
@@ -441,12 +538,152 @@ export class Ui {
           await this.openPanel('notifications', this.params, true);
           break;
         }
+        case 'buy-fixture': {
+          const type = target.dataset.type;
+          await api.buyFixture(this.state.player.id, this.params.storeId, type);
+          this.toast('Обстановка установлена', 'success');
+          await this.refreshState();
+          await this.openPanel('store', this.params, true);
+          break;
+        }
+        case 'sell-fixture': {
+          const fixtureId = Number(target.dataset.fixture);
+          await api.sellFixture(this.state.player.id, this.params.storeId, fixtureId);
+          this.toast('Обстановка продана', 'success');
+          await this.refreshState();
+          await this.openPanel('store', this.params, true);
+          break;
+        }
+        case 'enter-interior': {
+          await this.enterInterior(this.params.storeId);
+          break;
+        }
+        case 'exit-interior': {
+          await this.exitInterior();
+          break;
+        }
+        case 'teleport': {
+          this.teleportToStore(Number(target.dataset.store));
+          break;
+        }
+        case 'tutorial': {
+          this.startTutorial(true);
+          break;
+        }
         default:
           break;
       }
     } catch (error) {
       this.errorToast(error);
     }
+  }
+
+  /* ------------------------- интерьер ------------------------- */
+
+  /** Вход внутрь магазина с загрузкой обстановки. */
+  async enterInterior(storeId) {
+    const store = this.state.stores.find((entry) => entry.id === storeId);
+    if (!store) {
+      this.toast('Магазин не найден', 'error');
+      return;
+    }
+    const fixtures = await api.fixtures(this.state.player.id, store.id);
+    await api.enterStore(this.state.player.id, store.id).catch(() => null);
+
+    this.closePanel();
+    this.game.enterInterior(store, fixtures, store.color);
+    this.toast(`Вы внутри «${store.name}». E у двери — выход`, 'success', 5000);
+    this.showInteriorHud(store);
+  }
+
+  /** Выход из магазина в город. */
+  async exitInterior() {
+    if (!this.game.isInsideInterior()) return;
+    await api.exitStore(this.state.player.id).catch(() => null);
+    this.game.exitInterior();
+    this.hideInteriorHud();
+    this.toast('Вы вышли в город', 'info', 2600);
+  }
+
+  /** Телепорт к магазину. */
+  teleportToStore(storeId) {
+    const store = this.state.stores.find((entry) => entry.id === storeId);
+    if (!store) return;
+    if (this.game.isInsideInterior()) {
+      this.hideInteriorHud();
+    }
+    this.closePanel();
+    this.game.teleportToStore(store);
+    this.toast(`Вы у магазина «${store.name}»`, 'info', 3000);
+  }
+
+  /** Панель внутри интерьера: обстановка и выход. */
+  showInteriorHud(store) {
+    const panel = qs('#interior-hud');
+    if (!panel) return;
+    qs('#interior-store-name').textContent = store.name;
+    qs('#interior-fixtures').textContent = String(store.fixturesCount ?? 0);
+    qs('#interior-assortment').textContent = `${store.productsCount} / ${store.assortmentLimit ?? '—'}`;
+    panel.classList.remove('hidden');
+  }
+
+  hideInteriorHud() {
+    qs('#interior-hud')?.classList.add('hidden');
+  }
+
+  /** Обучалка: пошаговое знакомство с управлением. */
+  startTutorial(force = false) {
+    const tutorial = qs('#tutorial');
+    if (!tutorial) return;
+    if (!force && localStorage.getItem(TUTORIAL_KEY) === 'done') return;
+    this.tutorialStep = 0;
+    tutorial.classList.remove('hidden');
+    this.renderTutorialStep();
+    this.game.setPaused(true);
+    this.game.player?.exitPointerLock();
+  }
+
+  renderTutorialStep() {
+    const steps = TUTORIAL_STEPS;
+    const step = steps[this.tutorialStep];
+    if (!step) {
+      this.finishTutorial();
+      return;
+    }
+    qs('#tutorial-step').textContent = `${this.tutorialStep + 1} / ${steps.length}`;
+    qs('#tutorial-title').textContent = step.title;
+    qs('#tutorial-text').innerHTML = step.html;
+    qs('#tutorial-hint').textContent = step.hint ?? '';
+    qs('#tutorial-keys').innerHTML = (step.keys ?? [])
+      .map((key) => `<kbd>${esc(key)}</kbd>`)
+      .join('');
+    qs('#tutorial-prev').disabled = this.tutorialStep === 0;
+    qs('#tutorial-next').textContent =
+      this.tutorialStep === steps.length - 1 ? 'Начать игру' : 'Далее';
+    qs('#tutorial-progress').style.width = `${((this.tutorialStep + 1) / steps.length) * 100}%`;
+  }
+
+  nextTutorialStep() {
+    if (this.tutorialStep >= TUTORIAL_STEPS.length - 1) {
+      this.finishTutorial();
+      return;
+    }
+    this.tutorialStep++;
+    this.renderTutorialStep();
+  }
+
+  prevTutorialStep() {
+    if (this.tutorialStep > 0) {
+      this.tutorialStep--;
+      this.renderTutorialStep();
+    }
+  }
+
+  finishTutorial() {
+    localStorage.setItem(TUTORIAL_KEY, 'done');
+    qs('#tutorial')?.classList.add('hidden');
+    this.game.setPaused(false);
+    this.game.player?.requestPointerLock();
   }
 
   async placeOrder() {
@@ -493,6 +730,10 @@ export class Ui {
   /** Обработка нажатия E рядом с объектом. */
   handleInteract(interactable) {
     if (!interactable) return;
+    if (interactable.kind === 'exit') {
+      this.exitInterior();
+      return;
+    }
     if (interactable.data?.storeId) {
       this.openPanel('store', { storeId: interactable.data.storeId, tab: 'overview' });
       return;

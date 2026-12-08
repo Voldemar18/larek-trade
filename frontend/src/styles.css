@@ -990,6 +990,169 @@ input[type='checkbox'] {
   color: var(--muted);
 }
 
+/* ---------- Обучалка ---------- */
+.tutorial-card {
+  width: min(540px, 94vw);
+  background: linear-gradient(160deg, #172130 0%, #10161f 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  padding: 0 0 22px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7);
+  overflow: hidden;
+  animation: tutorial-in 0.28s ease;
+}
+
+@keyframes tutorial-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.tutorial-progress {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.tutorial-progress > div {
+  height: 100%;
+  width: 12.5%;
+  background: linear-gradient(90deg, #4cc9a0, #58a6ff);
+  transition: width 0.3s ease;
+}
+
+.tutorial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 22px 0;
+}
+
+.tutorial-step {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tutorial-card h2 {
+  margin: 6px 22px 12px;
+  font-size: 21px;
+  font-weight: 680;
+  letter-spacing: -0.3px;
+}
+
+.tutorial-text {
+  margin: 0 22px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #c3cfe0;
+}
+
+.tutorial-text b {
+  color: var(--accent);
+}
+
+.tutorial-keys {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 16px 22px 0;
+}
+
+.tutorial-keys kbd {
+  min-width: 26px;
+  padding: 5px 9px;
+  font-size: 12px;
+  border-color: var(--accent-2);
+  color: var(--accent-2);
+  background: rgba(88, 166, 255, 0.1);
+}
+
+.tutorial-hint {
+  margin: 14px 22px 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: rgba(76, 201, 160, 0.08);
+  border-left: 3px solid var(--accent);
+  font-size: 12.5px;
+  color: #a8dcc9;
+  line-height: 1.5;
+}
+
+.tutorial-hint:empty {
+  display: none;
+}
+
+.tutorial-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin: 20px 22px 0;
+}
+
+.tutorial-actions .btn {
+  min-width: 110px;
+}
+
+/* ---------- HUD внутри магазина ---------- */
+.interior-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 74px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 20px;
+  border-radius: 14px;
+  background: rgba(8, 12, 18, 0.94);
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 34px rgba(76, 201, 160, 0.22);
+  font-size: 12.5px;
+  min-width: 340px;
+  backdrop-filter: blur(10px);
+}
+
+.interior-title b {
+  color: var(--accent);
+}
+
+.interior-stats {
+  display: flex;
+  gap: 18px;
+  color: var(--muted);
+}
+
+.interior-stats b {
+  color: var(--text);
+}
+
+.interior-hud .row-actions {
+  margin-top: 2px;
+}
+
+@media (max-width: 620px) {
+  .tutorial-card h2 {
+    font-size: 18px;
+  }
+  .tutorial-actions {
+    flex-direction: column-reverse;
+  }
+  .tutorial-actions .btn {
+    width: 100%;
+  }
+  .interior-hud {
+    min-width: 0;
+    width: calc(100vw - 24px);
+    bottom: 10px;
+  }
+}
+
 @media (max-width: 900px) {
   .hud-stats .stat:nth-child(n + 3) {
     display: none;

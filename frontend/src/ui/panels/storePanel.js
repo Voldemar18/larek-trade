@@ -4,6 +4,7 @@ import { barChart, doughnutChart, lineChart } from '../charts.js';
 
 const TABS = [
   { id: 'overview', label: 'Обзор' },
+  { id: 'interior', label: 'Обустройство' },
   { id: 'warehouse', label: 'Склад' },
   { id: 'assortment', label: 'Ассортимент' },
   { id: 'supplies', label: 'Поставки' },
@@ -11,6 +12,15 @@ const TABS = [
   { id: 'upgrades', label: 'Улучшения' },
   { id: 'sales', label: 'Продажи' },
 ];
+
+const FIXTURE_ICONS = {
+  SHELF: '🗄️',
+  FRIDGE: '🧊',
+  COUNTER: '🧾',
+  LIGHT: '💡',
+  DECOR: '🪴',
+  WAREHOUSE_RACK: '📦',
+};
 
 function storeHeader(store, ui) {
   const statusTag = store.status === 'OPEN'
@@ -29,10 +39,64 @@ function storeHeader(store, ui) {
       <div class="summary-item"><div class="label">Аренда в день</div><div class="value neg">−${money(store.rent)}</div></div>
     </div>
     <div class="pill-row">${automationTag}
+      <button class="btn btn-sm btn-primary" data-action="enter-interior">Войти в магазин</button>
       <button class="btn btn-sm" data-action="toggle-status" data-store="${store.id}">
         ${store.status === 'OPEN' ? 'Закрыть магазин' : 'Открыть магазин'}
       </button>
       <button class="btn btn-sm" data-action="run-automation" data-store="${store.id}">Выполнить автозакупку</button>
+    </div>
+  `;
+}
+
+function interiorTab(catalog, installed) {
+  const cards = catalog
+    .map(
+      (item) => `
+      <div class="card">
+        <div class="card-title">${FIXTURE_ICONS[item.type] ?? '📦'} ${esc(item.title)}
+          <span class="tag">${item.owned}</span></div>
+        <div class="card-sub">${esc(item.description)}</div>
+        <div class="kv"><span>Эффект</span><b>${esc(item.effect)}</b></div>
+        <div class="kv"><span>Цена</span><b>${money(item.price)}</b></div>
+        <div style="margin-top:9px">
+          <button class="btn btn-sm" data-action="buy-fixture" data-type="${esc(item.type)}">Купить</button>
+        </div>
+      </div>`,
+    )
+    .join('');
+
+  const installedRows = installed.length
+    ? installed
+        .map(
+          (fixture) => `
+      <tr>
+        <td>${FIXTURE_ICONS[fixture.type] ?? '📦'} ${esc(fixture.title)}</td>
+        <td class="num">${money(fixture.cost)}</td>
+        <td class="num">${money(fixture.resaleValue)}</td>
+        <td class="num">Д${fixture.gameDay}</td>
+        <td><button class="btn btn-sm btn-danger" data-action="sell-fixture"
+              data-fixture="${fixture.id}">Продать</button></td>
+      </tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="5"><div class="empty-state">Зал пока пустой. Купите первый стеллаж.</div></td></tr>';
+
+  return `
+    <p class="muted small">Обстановка влияет на экономику: стеллажи расширяют ассортимент,
+      холодильники и складские стеллажи добавляют место на складе, касса, свет и декор
+      повышают привлекательность магазина.</p>
+    <div class="row-actions" style="margin-bottom:14px">
+      <button class="btn btn-primary" data-action="enter-interior">Войти в магазин</button>
+      <span class="muted small">Установлено предметов: ${installed.length} из 40</span>
+    </div>
+    <div class="grid-cards">${cards}</div>
+    <div class="section-title">Установленная обстановка</div>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Предмет</th><th class="num">Куплено за</th><th class="num">Возврат</th>
+          <th class="num">День</th><th></th></tr></thead>
+        <tbody>${installedRows}</tbody>
+      </table>
     </div>
   `;
 }
@@ -301,11 +365,13 @@ export async function storePanel(ui, params) {
   const tab = params.tab ?? 'overview';
   const playerId = ui.state.player.id;
 
-  const [items, supplies, automation, upgrades] = await Promise.all([
+  const [items, supplies, automation, upgrades, fixtureCatalog, installedFixtures] = await Promise.all([
     api.warehouse(store.id),
     api.supplies(playerId, store.id, 0, 15),
     api.automation(playerId, store.id),
     api.upgrades(playerId, store.id),
+    api.fixtureCatalog(playerId, store.id),
+    api.fixtures(playerId, store.id),
   ]);
 
   let body = '';
@@ -314,6 +380,8 @@ export async function storePanel(ui, params) {
   if (tab === 'overview') {
     const summary = await api.salesSummary(store.id);
     body = overviewTab(store, items, summary);
+  } else if (tab === 'interior') {
+    body = interiorTab(fixtureCatalog, installedFixtures);
   } else if (tab === 'warehouse') {
     body = warehouseTab(items, store);
   } else if (tab === 'assortment') {

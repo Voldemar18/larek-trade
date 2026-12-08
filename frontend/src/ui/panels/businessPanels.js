@@ -24,7 +24,11 @@ export async function storesPanel(ui) {
           ${store.lowStockCount ? `<span class="tag danger">${store.lowStockCount} дефицит</span>` : ''}
           ${store.automationEnabled ? '<span class="tag">авто</span>' : ''}
         </div>
-        <button class="btn btn-sm btn-block" style="margin-top:9px" data-open-store="${store.id}">Управление</button>
+        <div class="row-actions" style="margin-top:9px">
+          <button class="btn btn-sm" data-teleport="${store.id}" title="Переместиться к магазину">Перейти</button>
+          <button class="btn btn-sm" data-enter-interior="${store.id}" title="Зайти внутрь">Внутрь</button>
+          <button class="btn btn-sm" data-open-store="${store.id}">Управление</button>
+        </div>
       </div>`,
         )
         .join('')

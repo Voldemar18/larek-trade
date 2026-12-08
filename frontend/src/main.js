@@ -118,6 +118,13 @@ async function enterGame(gameState) {
 
   game.onInteract = (interactable) => ui.handleInteract(interactable);
   game.onStoreNear = (interactable) => ui.updateInteractHint(interactable);
+  game.onInteriorChange = (store) => {
+    if (store) {
+      ui.showInteriorHud(store);
+    } else {
+      ui.hideInteriorHud();
+    }
+  };
   game.playerPositionListener = (payload) => {
     if (!state.playerId) return;
     api.position(state.playerId, payload).catch(() => {
@@ -132,6 +139,22 @@ async function enterGame(gameState) {
   startTimers();
 
   ui.toast('Добро пожаловать в город! Подойдите к магазину и нажмите E', 'success', 6000);
+
+  // Восстанавливаем интерьер, если игрок вышел из игры внутри магазина
+  if (gameState.player.insideStoreId) {
+    const store = gameState.stores.find((entry) => entry.id === gameState.player.insideStoreId);
+    if (store) {
+      try {
+        const fixtures = await api.fixtures(gameState.player.id, store.id);
+        game.enterInterior(store, fixtures, store.color);
+      } catch {
+        /* если не удалось — остаёмся в городе */
+      }
+    }
+  }
+
+  // Первый запуск: показываем обучалку
+  ui.startTutorial(false);
 }
 
 function bindGameKeys() {
@@ -157,8 +180,25 @@ function bindGameKeys() {
 
     if (typing) return;
 
+    // Цифры 1–9: быстрый телепорт к магазинам
+    if (/^Digit[1-9]$/.test(event.code) && !ui.currentPanel) {
+      const index = Number(event.code.slice(5)) - 1;
+      const store = ui.state?.stores?.[index];
+      if (store) {
+        ui.teleportToStore(store.id);
+        ui.toast(`Переход к «${store.name}»`, 'info', 2200);
+      } else {
+        ui.toast(`Магазина №${index + 1} нет`, 'warning', 2000);
+      }
+      return;
+    }
+
     if (event.code === 'KeyE' && !ui.currentPanel) {
-      game.interact();
+      if (game.isInsideInterior()) {
+        game.interactInterior();
+      } else {
+        game.interact();
+      }
     }
     if (event.code === 'KeyM' && !ui.currentPanel) {
       ui.openPanel('stores', {});
