@@ -61,6 +61,17 @@ export const api = {
   buyUpgrade: (playerId, storeId, type) =>
     post(`/players/${playerId}/stores/${storeId}/upgrades`, { type }),
 
+  fixtureCatalog: (playerId, storeId) =>
+    get(`/players/${playerId}/stores/${storeId}/fixtures/catalog`),
+  fixtures: (playerId, storeId) => get(`/players/${playerId}/stores/${storeId}/fixtures`),
+  buyFixture: (playerId, storeId, type) =>
+    post(`/players/${playerId}/stores/${storeId}/fixtures`, { type }),
+  sellFixture: (playerId, storeId, fixtureId) =>
+    request(`/players/${playerId}/stores/${storeId}/fixtures/${fixtureId}`, { method: 'DELETE' }),
+
+  enterStore: (playerId, storeId) => post(`/players/${playerId}/stores/${storeId}/enter`, {}),
+  exitStore: (playerId) => post(`/players/${playerId}/exit-interior`, {}),
+
   warehouse: (storeId) => get(`/stores/${storeId}/warehouse`),
   updateStock: (storeId, productId, minStock, maxStock) =>
     put(`/stores/${storeId}/warehouse/${productId}`, { minStock, maxStock }),

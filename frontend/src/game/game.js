@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CityWorld } from './world.js';
 import { PlayerController } from './player.js';
 import { NpcManager } from './npc.js';
+import { InteriorWorld } from './interior.js';
 
 const DAY_LENGTH_SECONDS = 300;
 const SKY_TOP_DAY = new THREE.Color(0x5b9bd5);
@@ -50,6 +51,8 @@ export class Game {
     this.onInteract = null;
     this.onStoreNear = null;
     this.playerPositionListener = null;
+    this.insideStore = null;
+    this.onInteriorChange = null;
 
     this.initRenderer();
     this.initScene();
@@ -148,6 +151,10 @@ export class Game {
       this.npc.world = this.world;
     }
 
+    if (!this.interior) {
+      this.interior = new InteriorWorld(this.scene);
+    }
+
     const startX = spawn?.x ?? layout.config?.spawnX ?? 0;
     const startZ = spawn?.z ?? layout.config?.spawnZ ?? 0;
     this.player.setPosition(startX, 0, startZ);
@@ -224,24 +231,31 @@ export class Game {
     requestAnimationFrame(this.loop);
 
     const delta = Math.min(this.clock.getDelta(), 0.08);
+    const inside = Boolean(this.insideStore);
     if (!this.paused) {
       this.time += delta;
       this.dayTime = (this.dayTime + delta / DAY_LENGTH_SECONDS) % 1;
       this.player?.update(delta);
-      this.npc?.update(delta, this.time);
-      this.updateDayNight();
+      if (!inside) {
+        this.npc?.update(delta, this.time);
+        this.updateDayNight();
+      }
       this.updateInteraction();
       this.updateShadowCamera();
       this.emitPosition();
     }
 
-    this.world?.update(this.time, this.player?.position.x ?? 0, this.player?.position.z ?? 0);
+    if (inside) {
+      this.interior?.update(this.time);
+    } else {
+      this.world?.update(this.time, this.player?.position.x ?? 0, this.player?.position.z ?? 0);
+    }
 
     this.renderer.render(this.scene, this.camera);
 
     if (this.time - this.lastMinimapDraw > 0.12) {
       this.lastMinimapDraw = this.time;
-      this.drawMinimap();
+      if (!inside) this.drawMinimap();
     }
   };
 
@@ -312,7 +326,17 @@ export class Game {
   }
 
   updateInteraction() {
-    if (!this.player || !this.world) return;
+    if (!this.player) return;
+    if (this.insideStore) {
+      const nearDoor = this.interior.isNearDoor(this.player.position.x, this.player.position.z);
+      const hint = nearDoor ? { kind: 'exit', name: 'Выйти из магазина' } : null;
+      if (this.nearest !== hint) {
+        this.nearest = hint;
+        this.onStoreNear?.(hint);
+      }
+      return;
+    }
+    if (!this.world) return;
     const nearest = this.world.findNearestInteractable(
       this.player.position.x,
       this.player.position.z,
@@ -325,6 +349,10 @@ export class Game {
   }
 
   emitPosition() {
+    if (this.insideStore) {
+      this.player?.consumePositionUpdate();
+      return;
+    }
     const payload = this.player?.consumePositionUpdate();
     if (payload && this.playerPositionListener) {
       this.playerPositionListener(payload);
@@ -332,6 +360,9 @@ export class Game {
   }
 
   interact() {
+    if (this.insideStore) {
+      return this.interactInterior();
+    }
     if (!this.nearest) return false;
     this.onInteract?.(this.nearest);
     return true;
@@ -426,6 +457,87 @@ export class Game {
 
   setLayoutData(layout) {
     this.layoutData = layout;
+  }
+
+  /** Вход внутрь магазина: город скрывается, показывается интерьер. */
+  enterInterior(store, fixtures, districtColor) {
+    if (!this.interior) {
+      this.interior = new InteriorWorld(this.scene);
+    }
+    this.insideStore = store;
+    this.interior.build(store, fixtures, districtColor);
+    if (this.world) this.world.group.visible = false;
+    if (this.npc) this.npc.group.visible = false;
+    if (this.signGroup) this.signGroup.visible = false;
+    this.scene.fog.near = 900;
+    this.scene.fog.far = 2400;
+
+    const spawn = this.interior.spawnPoint();
+    this.player.world = this.interior;
+    this.player.setPosition(spawn.x, 0, spawn.z);
+    this.player.yaw = Math.PI;
+    this.player.pitch = 0.2;
+    this.player.cameraDistance = 6.5;
+    this.player.updateCamera(0);
+    this.onInteriorChange?.(store);
+  }
+
+  /** Выход из магазина обратно в город, к его входу. */
+  exitInterior() {
+    if (!this.insideStore) return null;
+    const store = this.insideStore;
+    this.insideStore = null;
+    this.interior.clear();
+    if (this.world) this.world.group.visible = true;
+    if (this.npc) this.npc.group.visible = true;
+    if (this.signGroup) this.signGroup.visible = true;
+    this.scene.fog.near = 70;
+    this.scene.fog.far = 330;
+    this.player.world = this.world;
+    this.player.cameraDistance = 9.5;
+
+    const building = this.world?.buildingBoxes.find((b) => b.id === store.buildingId);
+    const x = building ? building.x : store.x;
+    const z = building ? building.z + building.halfD + 4 : store.z + 4;
+    this.player.setPosition(x, 0, z);
+    this.player.yaw = 0;
+    this.player.pitch = 0.24;
+    this.player.updateCamera(0);
+    this.player.positionDirty = true;
+    this.onInteriorChange?.(null);
+    return store;
+  }
+
+  /** Телепорт к магазину: игрок оказывается у входа. */
+  teleportToStore(store) {
+    if (!store || !this.player || !this.world) return false;
+    if (this.insideStore) {
+      this.exitInterior();
+    }
+    const building = this.world.buildingBoxes.find((b) => b.id === store.buildingId);
+    const x = building ? building.x : store.x;
+    const z = building ? building.z + building.halfD + 4 : store.z + 4;
+    this.player.setPosition(x, 0, z);
+    this.player.yaw = Math.PI;
+    this.player.pitch = 0.24;
+    this.player.updateCamera(0);
+    this.player.positionDirty = true;
+    return true;
+  }
+
+  /** Игрок находится внутри помещения. */
+  isInsideInterior() {
+    return Boolean(this.insideStore);
+  }
+
+  /** Взаимодействие внутри магазина: выход через дверь. */
+  interactInterior() {
+    if (!this.insideStore || !this.player) return false;
+    if (this.interior.isNearDoor(this.player.position.x, this.player.position.z)) {
+      this.onInteract?.({ kind: 'exit', name: 'Выйти из магазина' });
+      return true;
+    }
+    return false;
   }
 
   getClockLabel() {
