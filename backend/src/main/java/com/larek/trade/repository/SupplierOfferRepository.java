@@ -17,6 +17,12 @@ public interface SupplierOfferRepository extends JpaRepository<SupplierOffer, Lo
     @EntityGraph(attributePaths = {"product", "supplier"})
     Optional<SupplierOffer> findBySupplierIdAndProductId(Long supplierId, Long productId);
 
-    @Query("select o from SupplierOffer o join fetch o.product p where o.available = true and p.id in :productIds")
+    @Query("""
+            select o from SupplierOffer o
+            join fetch o.supplier s
+            join fetch o.product p
+            join fetch p.category
+            where o.available = true and p.id in :productIds
+            """)
     List<SupplierOffer> findAvailableForProducts(@Param("productIds") List<Long> productIds);
 }

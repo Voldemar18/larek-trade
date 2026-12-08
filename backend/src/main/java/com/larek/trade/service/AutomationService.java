@@ -9,6 +9,7 @@ import com.larek.trade.domain.Supplier;
 import com.larek.trade.domain.SupplierOffer;
 import com.larek.trade.domain.WarehouseItem;
 import com.larek.trade.domain.enums.NotificationSeverity;
+import com.larek.trade.domain.enums.StoreStatus;
 import com.larek.trade.domain.enums.UpgradeType;
 import com.larek.trade.exception.ApiException;
 import com.larek.trade.repository.AutomationSettingsRepository;
@@ -40,14 +41,16 @@ import java.util.Optional;
  *
  * Правила (объяснимы и покрыты тестами):
  *  1. Заказываем только позиции из активного ассортимента.
- *  2. Целевой остаток = maxStock, но не меньше minStock * orderMultiplier.
+ *  2. Целевой остаток = maxStock, но не меньше minStock × orderMultiplier.
  *  3. Количество = целевой остаток − текущий остаток.
  *  4. Сумма закупки не превышает budgetLimit и свободные деньги игрока.
  *  5. Если сумма меньше минимального заказа поставщика — закупка не оформляется,
  *     игрок получает уведомление.
+ *
+ * Класс намеренно не помечен @Transactional: каждая поставка оформляется
+ * в своей транзакции, поэтому сбой одной не откатывает остальные.
  */
 @Service
-@Transactional
 public class AutomationService {
 
     private static final Logger log = LoggerFactory.getLogger(AutomationService.class);
@@ -62,7 +65,6 @@ public class AutomationService {
     private final SupplierService supplierService;
     private final SupplyService supplyService;
     private final NotificationService notificationService;
-    private final org.springframework.transaction.support.TransactionTemplate transactionTemplate;
 
     public AutomationService(AutomationSettingsRepository settingsRepository,
                              StoreRepository storeRepository,
@@ -73,8 +75,7 @@ public class AutomationService {
                              WarehouseService warehouseService,
                              SupplierService supplierService,
                              SupplyService supplyService,
-                             NotificationService notificationService,
-                             org.springframework.transaction.PlatformTransactionManager transactionManager) {
+                             NotificationService notificationService) {
         this.settingsRepository = settingsRepository;
         this.storeRepository = storeRepository;
         this.storeProductRepository = storeProductRepository;
@@ -85,9 +86,25 @@ public class AutomationService {
         this.supplierService = supplierService;
         this.supplyService = supplyService;
         this.notificationService = notificationService;
-        this.transactionTemplate = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
-        this.transactionTemplate.setPropagationBehavior(
-                org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    /**
+     * Готовая заявка на одного поставщика: только примитивы, без ленивых сущностей.
+     */
+    public record RestockOrder(
+            Long supplierId,
+            String supplierName,
+            BigDecimal deliveryFee,
+            BigDecimal minOrderValue,
+            List<CreateSupplyRequest.Line> lines,
+            BigDecimal goodsCost
+    ) {
+    }
+
+    public record RestockPlan(List<RestockOrder> orders, BigDecimal total) {
+        public static RestockPlan empty() {
+            return new RestockPlan(List.of(), Money.zero());
+        }
     }
 
     @Transactional(readOnly = true)
@@ -105,6 +122,7 @@ public class AutomationService {
                 settings.getOrderMultiplier(), settings.isAutoTransfer(), alerts.size(), estimate, alerts);
     }
 
+    @Transactional
     public AutomationDto update(Long playerId, Long storeId, UpdateAutomationRequest request) {
         Store store = storeRepository.findByIdAndPlayerId(storeId, playerId)
                 .orElseThrow(() -> ApiException.notFound("STORE_NOT_FOUND", "Магазин не найден"));
@@ -130,8 +148,10 @@ public class AutomationService {
     }
 
     /**
-     * Расчёт потребности в закупке: позиция -> (поставщик, количество, цена).
+     * Расчёт потребности в закупке. Возвращает полностью отсоединённый план:
+     * только идентификаторы, количества и суммы, без ленивых ссылок на сущности.
      */
+    @Transactional(readOnly = true)
     public RestockPlan planRestock(Store store, AutomationSettings settings) {
         var warehouse = warehouseRepository.findByStoreId(store.getId()).orElse(null);
         if (warehouse == null) {
@@ -141,18 +161,13 @@ public class AutomationService {
         storeProductRepository.findByStoreIdAndActiveTrue(store.getId())
                 .forEach(sp -> assortment.put(sp.getProduct().getId(), sp));
 
-        Map<Long, WarehouseItem> stock = new LinkedHashMap<>();
-        for (WarehouseItem item : warehouseService.lowStock(store.getId())) {
-            stock.put(item.getProduct().getId(), item);
-        }
-
-        Map<Supplier, List<CreateSupplyRequest.Line>> bySupplier = new LinkedHashMap<>();
-        Map<Long, BigDecimal> supplierGoodsCost = new LinkedHashMap<>();
+        Map<Long, List<CreateSupplyRequest.Line>> linesBySupplier = new LinkedHashMap<>();
+        Map<Long, BigDecimal> goodsBySupplier = new LinkedHashMap<>();
+        Map<Long, RestockOrder> orders = new LinkedHashMap<>();
         BigDecimal total = BigDecimal.ZERO;
 
-        for (Map.Entry<Long, WarehouseItem> entry : stock.entrySet()) {
-            Long productId = entry.getKey();
-            WarehouseItem item = entry.getValue();
+        for (WarehouseItem item : warehouseService.lowStock(store.getId())) {
+            Long productId = item.getProduct().getId();
             if (!assortment.containsKey(productId)) {
                 continue;
             }
@@ -169,15 +184,31 @@ public class AutomationService {
             }
             int quantity = Math.max(need, offer.getMinQuantity());
             BigDecimal lineTotal = Money.multiply(offer.getUnitPrice(), quantity);
+
             Supplier supplier = offer.getSupplier();
-            bySupplier.computeIfAbsent(supplier, s -> new ArrayList<>())
+            linesBySupplier.computeIfAbsent(supplier.getId(), id -> new ArrayList<>())
                     .add(new CreateSupplyRequest.Line(productId, quantity));
-            supplierGoodsCost.merge(supplier.getId(), lineTotal, BigDecimal::add);
+            goodsBySupplier.merge(supplier.getId(), lineTotal, BigDecimal::add);
+            // Данные поставщика копируем сразу, пока сессия открыта
+            orders.putIfAbsent(supplier.getId(), new RestockOrder(
+                    supplier.getId(), supplier.getName(),
+                    Money.of(supplier.getDeliveryFee()), Money.of(supplier.getMinOrderValue()),
+                    new ArrayList<>(), Money.zero()));
             total = total.add(lineTotal);
         }
-        return new RestockPlan(bySupplier, supplierGoodsCost, Money.of(total));
+
+        List<RestockOrder> result = new ArrayList<>();
+        for (Map.Entry<Long, RestockOrder> entry : orders.entrySet()) {
+            Long supplierId = entry.getKey();
+            RestockOrder base = entry.getValue();
+            BigDecimal goods = Money.of(goodsBySupplier.getOrDefault(supplierId, BigDecimal.ZERO));
+            result.add(new RestockOrder(base.supplierId(), base.supplierName(), base.deliveryFee(),
+                    base.minOrderValue(), linesBySupplier.get(supplierId), goods));
+        }
+        return new RestockPlan(result, Money.of(total));
     }
 
+    @Transactional(readOnly = true)
     public BigDecimal estimateRestockCost(Store store, AutomationSettings settings) {
         return planRestock(store, settings).total();
     }
@@ -191,64 +222,71 @@ public class AutomationService {
             return 0;
         }
         RestockPlan plan = planRestock(store, settings);
-        if (plan.bySupplier().isEmpty()) {
+        if (plan.orders().isEmpty()) {
             return 0;
         }
         int deliveryDiscountPercent = Math.min(50,
                 5 * upgradeRepository.countByStoreIdAndType(store.getId(), UpgradeType.AUTOMATION));
 
+        BigDecimal balance = playerRepository.findById(player.getId())
+                .map(Player::getBalance)
+                .orElse(BigDecimal.ZERO);
         BigDecimal budget = settings.getBudgetLimit().signum() > 0
-                ? settings.getBudgetLimit().min(player.getBalance())
-                : player.getBalance();
+                ? settings.getBudgetLimit().min(balance)
+                : balance;
 
         int created = 0;
         BigDecimal spent = BigDecimal.ZERO;
-        for (Map.Entry<Supplier, List<CreateSupplyRequest.Line>> entry : plan.bySupplier().entrySet()) {
-            Supplier supplier = entry.getKey();
-            BigDecimal goods = plan.supplierGoodsCost().getOrDefault(supplier.getId(), BigDecimal.ZERO);
-            BigDecimal fee = supplier.getDeliveryFee()
+        int gameDay = playerRepository.findById(player.getId()).map(Player::getGameDay).orElse(1);
+
+        for (RestockOrder order : plan.orders()) {
+            BigDecimal fee = order.deliveryFee()
                     .multiply(BigDecimal.valueOf(100 - deliveryDiscountPercent))
                     .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
-            BigDecimal orderTotal = goods.add(fee);
+            BigDecimal orderTotal = order.goodsCost().add(fee);
 
-            if (goods.compareTo(supplier.getMinOrderValue()) < 0) {
-                notificationService.notify(player, store, NotificationSeverity.WARNING, "AUTOMATION_MIN_ORDER",
-                        "Автозакупка «" + store.getName() + "»: сумма " + goods + " ₽ меньше минимальной у «"
-                                + supplier.getName() + "» (" + supplier.getMinOrderValue() + " ₽)",
-                        player.getGameDay());
+            if (order.goodsCost().compareTo(order.minOrderValue()) < 0) {
+                notifySafe(player, store, NotificationSeverity.WARNING, "AUTOMATION_MIN_ORDER",
+                        "Автозакупка «" + store.getName() + "»: сумма " + order.goodsCost()
+                                + " ₽ меньше минимальной у «" + order.supplierName() + "» ("
+                                + order.minOrderValue() + " ₽)", gameDay);
                 continue;
             }
             if (spent.add(orderTotal).compareTo(budget) > 0) {
-                notificationService.notify(player, store, NotificationSeverity.WARNING, "AUTOMATION_BUDGET",
-                        "Автозакупка «" + store.getName() + "» остановлена: лимит бюджета исчерпан",
-                        player.getGameDay());
+                notifySafe(player, store, NotificationSeverity.WARNING, "AUTOMATION_BUDGET",
+                        "Автозакупка «" + store.getName() + "» остановлена: лимит бюджета исчерпан", gameDay);
                 break;
             }
             try {
-                // Закупка выполняется в отдельной транзакции: сбой одной поставки
-                // не должен откатывать продажи и расходы уже обработанного дня.
-                transactionTemplate.executeWithoutResult(status ->
-                        supplyService.createSupply(player.getId(), store.getId(),
-                                new CreateSupplyRequest(supplier.getId(), entry.getValue(), true), "AUTO"));
+                supplyService.createSupply(player.getId(), store.getId(),
+                        new CreateSupplyRequest(order.supplierId(), order.lines(), true), "AUTO");
                 spent = spent.add(orderTotal);
                 created++;
             } catch (ApiException ex) {
-                notificationService.notify(player, store, NotificationSeverity.WARNING, "AUTOMATION_FAILED",
-                        "Автозакупка «" + store.getName() + "»: " + ex.getMessage(), player.getGameDay());
+                notifySafe(player, store, NotificationSeverity.WARNING, "AUTOMATION_FAILED",
+                        "Автозакупка «" + store.getName() + "»: " + ex.getMessage(), gameDay);
                 log.warn("Automation failed for store {}: {}", store.getId(), ex.getMessage());
             }
         }
         return created;
     }
 
+    private void notifySafe(Player player, Store store, NotificationSeverity severity,
+                            String type, String message, int gameDay) {
+        try {
+            notificationService.notify(player, store, severity, type, message, gameDay);
+        } catch (RuntimeException ex) {
+            log.warn("Не удалось записать уведомление {}: {}", type, ex.getMessage());
+        }
+    }
+
     /**
-     * Немедленный запуск автозакупки из интерфейса. Настройки при этом
-     * должны быть включены, иначе операция не выполняется.
+     * Немедленный запуск автозакупки из интерфейса.
      */
     public int runNow(Long playerId, Long storeId) {
         Store store = storeRepository.findByIdAndPlayerId(storeId, playerId)
                 .orElseThrow(() -> ApiException.notFound("STORE_NOT_FOUND", "Магазин не найден"));
-        Player player = playerRepository.findByIdForUpdate(playerId)
+        Player player = playerRepository.findById(playerId)
                 .orElseThrow(() -> ApiException.notFound("PLAYER_NOT_FOUND", "Игрок не найден"));
         AutomationSettings settings = settingsRepository.findByStoreId(storeId)
                 .orElseThrow(() -> ApiException.badRequest("AUTOMATION_DISABLED",
@@ -264,20 +302,13 @@ public class AutomationService {
      */
     public int runForPlayer(Player player) {
         int total = 0;
-        for (Store store : storeRepository.findByPlayerIdAndStatus(player.getId(),
-                com.larek.trade.domain.enums.StoreStatus.OPEN)) {
-            total += runForStore(store, player);
+        for (Store store : storeRepository.findByPlayerIdAndStatus(player.getId(), StoreStatus.OPEN)) {
+            try {
+                total += runForStore(store, player);
+            } catch (RuntimeException ex) {
+                log.warn("Автозакупка для магазина {} не выполнена: {}", store.getId(), ex.getMessage());
+            }
         }
         return total;
-    }
-
-    public record RestockPlan(
-            Map<Supplier, List<CreateSupplyRequest.Line>> bySupplier,
-            Map<Long, BigDecimal> supplierGoodsCost,
-            BigDecimal total
-    ) {
-        public static RestockPlan empty() {
-            return new RestockPlan(Map.of(), Map.of(), Money.zero());
-        }
     }
 }
