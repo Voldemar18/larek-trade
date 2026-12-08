@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>От ларька до торговой сети</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="scene"></canvas>
+
+    <!-- Экран загрузки / старта -->
+    <div id="loading-screen" class="overlay">
+      <div class="loading-card">
+        <h1>От ларька <span>до торговой сети</span></h1>
+        <p class="tagline">3D-экономическая стратегия в открытом городе</p>
+        <div id="loading-status" class="loading-status">Загрузка города…</div>
+        <form id="start-form" class="start-form hidden">
+          <label for="player-name">Имя предпринимателя</label>
+          <input id="player-name" type="text" maxlength="32" minlength="2" placeholder="Например, Иван" autocomplete="off" />
+          <button type="submit" class="btn btn-primary btn-lg">Начать бизнес</button>
+          <button type="button" id="continue-btn" class="btn btn-ghost hidden">Продолжить сохранённую игру</button>
+          <div id="start-error" class="start-error"></div>
+        </form>
+      </div>
+    </div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div class="hud-brand">
+          <div class="hud-logo">₽</div>
+          <div>
+            <div class="hud-title">От ларька до торговой сети</div>
+            <div class="hud-sub"><span id="hud-district">Старый город</span> · <span id="hud-clock">08:00</span></div>
+          </div>
+        </div>
+        <div class="hud-stats">
+          <div class="stat">
+            <div class="stat-label">Баланс</div>
+            <div class="stat-value" id="hud-balance">0 ₽</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">День</div>
+            <div class="stat-value" id="hud-day">1</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Уровень</div>
+            <div class="stat-value" id="hud-level">1</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Магазины</div>
+            <div class="stat-value" id="hud-stores">1</div>
+          </div>
+        </div>
+        <div class="hud-actions">
+          <button class="icon-btn" id="btn-notifications" title="Уведомления">
+            🔔<span class="badge hidden" id="notif-badge">0</span>
+          </button>
+          <button class="icon-btn" id="btn-help" title="Управление">?</button>
+          <button class="icon-btn" id="btn-pause" title="Пауза">⏸</button>
+        </div>
+      </div>
+
+      <div class="hud-left">
+        <div class="panel-mini" id="store-panel-mini">
+          <div class="panel-mini-head">
+            <span class="dot" id="mini-dot"></span>
+            <span id="mini-store-name">Магазин</span>
+          </div>
+          <div class="panel-mini-body">
+            <div class="kv"><span>Выручка сегодня</span><b id="mini-revenue">0 ₽</b></div>
+            <div class="kv"><span>На складе</span><b id="mini-stock">0 ед.</b></div>
+            <div class="kv"><span>Позиций</span><b id="mini-products">0</b></div>
+            <div class="kv"><span>Аренда/день</span><b id="mini-rent">0 ₽</b></div>
+          </div>
+          <button class="btn btn-sm btn-block" id="mini-open">Управление магазином</button>
+        </div>
+        <div class="panel-mini" id="objective-panel">
+          <div class="panel-mini-head"><span>Цель</span></div>
+          <div class="objective-text" id="objective-text">Закупите товар и продайте первую партию</div>
+          <div class="xp-bar"><div class="xp-fill" id="xp-fill"></div></div>
+          <div class="xp-text" id="xp-text">0 / 200 XP</div>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="minimap-wrap">
+          <canvas id="minimap" width="180" height="180"></canvas>
+          <div class="minimap-legend" id="minimap-legend"></div>
+        </div>
+        <div class="hud-buttons">
+          <button class="btn btn-sm" data-panel="stores">Магазины</button>
+          <button class="btn btn-sm" data-panel="catalog">Каталог</button>
+          <button class="btn btn-sm" data-panel="suppliers">Поставщики</button>
+          <button class="btn btn-sm" data-panel="finance">Финансы</button>
+          <button class="btn btn-sm" data-panel="progress">Развитие</button>
+        </div>
+      </div>
+
+      <div class="interact-hint hidden" id="interact-hint">
+        <kbd>E</kbd> <span id="interact-text">Взаимодействовать</span>
+      </div>
+
+      <div class="crosshair"></div>
+      <div class="hint-bar">
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> движение</span>
+        <span><kbd>Shift</kbd> бег</span>
+        <span><kbd>Пробел</kbd> прыжок</span>
+        <span><kbd>E</kbd> взаимодействие</span>
+        <span><kbd>Tab</kbd> обзор</span>
+        <span><kbd>M</kbd> карта</span>
+        <span><kbd>Esc</kbd> меню</span>
+      </div>
+
+      <div class="toast-container" id="toasts"></div>
+    </div>
+
+    <!-- Панели -->
+    <div id="modal-root" class="modal-root hidden">
+      <div class="modal" id="modal">
+        <div class="modal-head">
+          <h2 id="modal-title">Панель</h2>
+          <button class="icon-btn" id="modal-close">✕</button>
+        </div>
+        <div class="modal-tabs" id="modal-tabs"></div>
+        <div class="modal-body" id="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="pause-menu" class="modal-root hidden">
+      <div class="modal modal-sm">
+        <div class="modal-head"><h2>Пауза</h2></div>
+        <div class="modal-body">
+          <div class="menu-list">
+            <button class="btn btn-block" data-panel="stores">Магазины</button>
+            <button class="btn btn-block" data-panel="finance">Финансы</button>
+            <button class="btn btn-block" data-panel="progress">Развитие бизнеса</button>
+            <button class="btn btn-block" data-panel="notifications">Уведомления</button>
+            <button class="btn btn-block" id="btn-resume">Продолжить</button>
+          </div>
+          <p class="muted small">Управление: WASD — движение, мышь — камера, E — взаимодействие, Esc — пауза.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

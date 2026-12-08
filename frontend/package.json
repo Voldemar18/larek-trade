@@ -1,0 +1,19 @@
+{
+  "name": "larek-trade-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "3D open-city economy game client",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "chart.js": "^4.4.7",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.11"
+  }
+}
