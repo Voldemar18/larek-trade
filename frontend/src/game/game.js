@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CityWorld } from './world.js';
 import { PlayerController } from './player.js';
 import { NpcManager } from './npc.js';
-import { InteriorWorld } from './interior.js';
+import { StoreInterior } from './interior.js';
 
 const DAY_LENGTH_SECONDS = 300;
 const SKY_TOP_DAY = new THREE.Color(0x5b9bd5);
@@ -151,10 +151,6 @@ export class Game {
       this.npc.world = this.world;
     }
 
-    if (!this.interior) {
-      this.interior = new InteriorWorld(this.scene);
-    }
-
     const startX = spawn?.x ?? layout.config?.spawnX ?? 0;
     const startZ = spawn?.z ?? layout.config?.spawnZ ?? 0;
     this.player.setPosition(startX, 0, startZ);
@@ -164,6 +160,7 @@ export class Game {
     if (!this.world) return;
     this.stores = stores ?? [];
     this.npc.setStoreTargets(this.stores);
+    this.syncStoreInteriors(this.stores);
     this.refreshStoreSigns();
   }
 
@@ -231,31 +228,28 @@ export class Game {
     requestAnimationFrame(this.loop);
 
     const delta = Math.min(this.clock.getDelta(), 0.08);
-    const inside = Boolean(this.insideStore);
     if (!this.paused) {
       this.time += delta;
       this.dayTime = (this.dayTime + delta / DAY_LENGTH_SECONDS) % 1;
       this.player?.update(delta);
-      if (!inside) {
-        this.npc?.update(delta, this.time);
-        this.updateDayNight();
-      }
+      this.npc?.update(delta, this.time);
+      this.updateDayNight();
+      this.trackInterior();
       this.updateInteraction();
       this.updateShadowCamera();
       this.emitPosition();
     }
 
-    if (inside) {
-      this.interior?.update(this.time);
-    } else {
-      this.world?.update(this.time, this.player?.position.x ?? 0, this.player?.position.z ?? 0);
+    this.world?.update(this.time, this.player?.position.x ?? 0, this.player?.position.z ?? 0);
+    for (const interior of this.world?.interiors?.values() ?? []) {
+      interior.update(this.time);
     }
 
     this.renderer.render(this.scene, this.camera);
 
     if (this.time - this.lastMinimapDraw > 0.12) {
       this.lastMinimapDraw = this.time;
-      if (!inside) this.drawMinimap();
+      this.drawMinimap();
     }
   };
 
@@ -325,11 +319,30 @@ export class Game {
     this.sun.target.updateMatrixWorld();
   }
 
+  /** Определяет, в каком помещении находится игрок, и сообщает об изменении. */
+  trackInterior() {
+    if (!this.player || !this.world) return;
+    const interior = this.world.interiorAt(this.player.position.x, this.player.position.z);
+    const store = interior
+      ? (this.stores ?? []).find((entry) => entry.buildingId === interior.building.id) ?? null
+      : null;
+
+    if (store && !this.insideStore) {
+      this.enterInterior(store);
+    } else if (!store && this.insideStore) {
+      this.exitInterior();
+    } else if (store && this.insideStore && store.id !== this.insideStore.id) {
+      this.insideStore = store;
+      this.onInteriorChange?.(store);
+    }
+  }
+
   updateInteraction() {
     if (!this.player) return;
     if (this.insideStore) {
-      const nearDoor = this.interior.isNearDoor(this.player.position.x, this.player.position.z);
-      const hint = nearDoor ? { kind: 'exit', name: 'Выйти из магазина' } : null;
+      const interior = this.world?.interiors.get(this.insideStore.buildingId);
+      const nearDoor = interior?.isNearDoor(this.player.position.x, this.player.position.z);
+      const hint = nearDoor ? { kind: 'exit', name: 'Выйти на улицу' } : null;
       if (this.nearest !== hint) {
         this.nearest = hint;
         this.onStoreNear?.(hint);
@@ -349,10 +362,6 @@ export class Game {
   }
 
   emitPosition() {
-    if (this.insideStore) {
-      this.player?.consumePositionUpdate();
-      return;
-    }
     const payload = this.player?.consumePositionUpdate();
     if (payload && this.playerPositionListener) {
       this.playerPositionListener(payload);
@@ -459,67 +468,88 @@ export class Game {
     this.layoutData = layout;
   }
 
-  /** Вход внутрь магазина: город скрывается, показывается интерьер. */
-  enterInterior(store, fixtures, districtColor) {
-    if (!this.interior) {
-      this.interior = new InteriorWorld(this.scene);
+  /**
+   * Строит интерьеры для магазинов игрока прямо внутри зданий
+   * и регистрирует их стены (с дверным проёмом) в коллизиях.
+   */
+  syncStoreInteriors(stores) {
+    if (!this.world) return;
+    const known = new Set();
+    for (const store of stores ?? []) {
+      if (!store.buildingId) continue;
+      const building = this.world.buildingBoxes.find((b) => b.id === store.buildingId);
+      if (!building) continue;
+      known.add(building.id);
+      if (!this.world.interiors.has(building.id)) {
+        const interior = new StoreInterior(this.world, building);
+        interior.setActive(true);
+        this.world.registerInterior(interior);
+      }
     }
-    this.insideStore = store;
-    this.interior.build(store, fixtures, districtColor);
-    if (this.world) this.world.group.visible = false;
-    if (this.npc) this.npc.group.visible = false;
-    if (this.signGroup) this.signGroup.visible = false;
-    this.scene.fog.near = 900;
-    this.scene.fog.far = 2400;
+    for (const buildingId of [...this.world.interiors.keys()]) {
+      if (!known.has(buildingId)) {
+        this.world.unregisterInterior(buildingId);
+      }
+    }
+  }
 
-    const spawn = this.interior.spawnPoint();
-    this.player.world = this.interior;
-    this.player.setPosition(spawn.x, 0, spawn.z);
-    this.player.yaw = Math.PI;
-    this.player.pitch = 0.2;
-    this.player.cameraDistance = 6.5;
+  /** Обновляет обстановку внутри конкретного магазина. */
+  setStoreFixtures(storeId, fixtures) {
+    const store = (this.stores ?? []).find((entry) => entry.id === storeId);
+    if (!store || !this.world) return;
+    const interior = this.world.interiors.get(store.buildingId);
+    if (interior) {
+      interior.setActive(true);
+      interior.setFixtures(fixtures ?? []);
+    }
+  }
+
+  /**
+   * Игрок вошёл в магазин через дверь. Ничего не телепортируется:
+   * город остаётся на месте, камера подстраивается под помещение.
+   */
+  enterInterior(store) {
+    this.insideStore = store;
+    this.player.cameraDistance = 5.2;
+    this.player.pitch = 0.16;
     this.player.updateCamera(0);
     this.onInteriorChange?.(store);
   }
 
-  /** Выход из магазина обратно в город, к его входу. */
+  /** Игрок вышел из помещения на улицу. */
   exitInterior() {
     if (!this.insideStore) return null;
     const store = this.insideStore;
     this.insideStore = null;
-    this.interior.clear();
-    if (this.world) this.world.group.visible = true;
-    if (this.npc) this.npc.group.visible = true;
-    if (this.signGroup) this.signGroup.visible = true;
-    this.scene.fog.near = 70;
-    this.scene.fog.far = 330;
-    this.player.world = this.world;
     this.player.cameraDistance = 9.5;
-
-    const building = this.world?.buildingBoxes.find((b) => b.id === store.buildingId);
-    const x = building ? building.x : store.x;
-    const z = building ? building.z + building.halfD + 4 : store.z + 4;
-    this.player.setPosition(x, 0, z);
-    this.player.yaw = 0;
     this.player.pitch = 0.24;
     this.player.updateCamera(0);
-    this.player.positionDirty = true;
     this.onInteriorChange?.(null);
     return store;
   }
 
-  /** Телепорт к магазину: игрок оказывается у входа. */
+  /** Телепорт к входу магазина (снаружи, перед дверью). */
   teleportToStore(store) {
     if (!store || !this.player || !this.world) return false;
-    if (this.insideStore) {
-      this.exitInterior();
-    }
     const building = this.world.buildingBoxes.find((b) => b.id === store.buildingId);
-    const x = building ? building.x : store.x;
-    const z = building ? building.z + building.halfD + 4 : store.z + 4;
-    this.player.setPosition(x, 0, z);
+    if (!building) return false;
+    this.player.setPosition(building.x, 0, building.z + building.halfD + 3.2);
     this.player.yaw = Math.PI;
     this.player.pitch = 0.24;
+    this.player.cameraDistance = 9.5;
+    this.player.updateCamera(0);
+    this.player.positionDirty = true;
+    return true;
+  }
+
+  /** Телепорт внутрь магазина (за дверью). */
+  teleportInsideStore(store) {
+    if (!store || !this.player || !this.world) return false;
+    const interior = this.world.interiors.get(store.buildingId);
+    if (!interior) return false;
+    const spawn = interior.spawnPoint();
+    this.player.setPosition(spawn.x, 0, spawn.z);
+    this.player.yaw = Math.PI;
     this.player.updateCamera(0);
     this.player.positionDirty = true;
     return true;
@@ -532,9 +562,10 @@ export class Game {
 
   /** Взаимодействие внутри магазина: выход через дверь. */
   interactInterior() {
-    if (!this.insideStore || !this.player) return false;
-    if (this.interior.isNearDoor(this.player.position.x, this.player.position.z)) {
-      this.onInteract?.({ kind: 'exit', name: 'Выйти из магазина' });
+    if (!this.insideStore || !this.player || !this.world) return false;
+    const interior = this.world.interiors.get(this.insideStore.buildingId);
+    if (interior?.isNearDoor(this.player.position.x, this.player.position.z)) {
+      this.onInteract?.({ kind: 'exit', name: 'Выйти на улицу' });
       return true;
     }
     return false;

@@ -104,6 +104,36 @@ export class CityWorld {
     this.districts = [];
     this.config = null;
     this.size = 260;
+    /** Интерьеры магазинов игрока: buildingId -> StoreInterior. */
+    this.interiors = new Map();
+    this.interiorBuildingIds = new Set();
+  }
+
+  /**
+   * Регистрирует интерьер магазина. После регистрации здание перестаёт быть
+   * сплошным блоком: его стены с дверным проёмом учитываются через интерьер,
+   * поэтому игрок может войти в дверь.
+   */
+  registerInterior(interior) {
+    this.interiors.set(interior.building.id, interior);
+    this.interiorBuildingIds.add(interior.building.id);
+  }
+
+  unregisterInterior(buildingId) {
+    const interior = this.interiors.get(buildingId);
+    if (interior) {
+      interior.dispose();
+      this.interiors.delete(buildingId);
+    }
+    this.interiorBuildingIds.delete(buildingId);
+  }
+
+  /** Интерьер, в котором находится точка, либо null. */
+  interiorAt(x, z) {
+    for (const interior of this.interiors.values()) {
+      if (interior.contains(x, z)) return interior;
+    }
+    return null;
   }
 
   build(layout) {
@@ -435,7 +465,10 @@ export class CityWorld {
   /**
    * Разрешение коллизий: выталкивает точку из AABB зданий.
    * Выполняется несколько проходов, чтобы не остаться внутри соседнего здания.
-   * Возвращает скорректированную позицию.
+   *
+   * Здания, у которых построен интерьер магазина, пропускаются: их стены
+   * (с дверным проёмом) уже учтены отдельно, поэтому игрок может пройти
+   * в дверь, но не сквозь стену.
    */
   resolveCollision(x, z, radius = 0.85) {
     let px = x;
@@ -444,12 +477,12 @@ export class CityWorld {
       let moved = false;
       for (const box of this.buildingBoxes) {
         if (box.height < 0.8) continue;
+        if (this.interiorBuildingIds?.has(box.id)) continue;
         const minX = box.x - box.halfW - radius;
         const maxX = box.x + box.halfW + radius;
         const minZ = box.z - box.halfD - radius;
         const maxZ = box.z + box.halfD + radius;
         if (px > minX && px < maxX && pz > minZ && pz < maxZ) {
-          // Выталкиваем по оси с минимальным проникновением
           const dxLeft = px - minX;
           const dxRight = maxX - px;
           const dzTop = pz - minZ;
@@ -460,6 +493,27 @@ export class CityWorld {
           else if (minPenetration === dzTop) pz = minZ;
           else pz = maxZ;
           moved = true;
+        }
+      }
+      // Стены и мебель интерьеров магазинов
+      for (const interior of this.interiors?.values() ?? []) {
+        for (const box of interior.boxes) {
+          const minX = box.x - box.halfW - radius;
+          const maxX = box.x + box.halfW + radius;
+          const minZ = box.z - box.halfD - radius;
+          const maxZ = box.z + box.halfD + radius;
+          if (px > minX && px < maxX && pz > minZ && pz < maxZ) {
+            const dxLeft = px - minX;
+            const dxRight = maxX - px;
+            const dzTop = pz - minZ;
+            const dzBottom = maxZ - pz;
+            const minPenetration = Math.min(dxLeft, dxRight, dzTop, dzBottom);
+            if (minPenetration === dxLeft) px = minX;
+            else if (minPenetration === dxRight) px = maxX;
+            else if (minPenetration === dzTop) pz = minZ;
+            else pz = maxZ;
+            moved = true;
+          }
         }
       }
       if (!moved) break;

@@ -136,11 +136,15 @@ export class Ui {
     this.game.setStores(state.stores);
     this.updateHud();
   }
-
   async refreshState() {
     if (!this.state?.player?.id) return;
     const state = await api.state(this.state.player.id);
+    const storesChanged = JSON.stringify(state.stores.map((s) => s.id))
+      !== JSON.stringify((this.state.stores ?? []).map((s) => s.id));
     await this.setState(state);
+    if (storesChanged) {
+      await this.loadAllFixtures();
+    }
     return state;
   }
 
@@ -543,6 +547,7 @@ export class Ui {
           await api.buyFixture(this.state.player.id, this.params.storeId, type);
           this.toast('Обстановка установлена', 'success');
           await this.refreshState();
+          await this.loadAllFixtures();
           await this.openPanel('store', this.params, true);
           break;
         }
@@ -551,6 +556,7 @@ export class Ui {
           await api.sellFixture(this.state.player.id, this.params.storeId, fixtureId);
           this.toast('Обстановка продана', 'success');
           await this.refreshState();
+          await this.loadAllFixtures();
           await this.openPanel('store', this.params, true);
           break;
         }
@@ -580,7 +586,22 @@ export class Ui {
 
   /* ------------------------- интерьер ------------------------- */
 
-  /** Вход внутрь магазина с загрузкой обстановки. */
+  /** Загружает обстановку всех магазинов и передаёт её в 3D-интерьеры. */
+  async loadAllFixtures() {
+    if (!this.state?.stores?.length) return;
+    await Promise.all(
+      this.state.stores.map(async (store) => {
+        try {
+          const fixtures = await api.fixtures(this.state.player.id, store.id);
+          this.game.setStoreFixtures(store.id, fixtures);
+        } catch {
+          /* магазин без обстановки — не критично */
+        }
+      }),
+    );
+  }
+
+  /** Вход внутрь магазина: игрок оказывается за дверью в торговом зале. */
   async enterInterior(storeId) {
     const store = this.state.stores.find((entry) => entry.id === storeId);
     if (!store) {
@@ -588,21 +609,24 @@ export class Ui {
       return;
     }
     const fixtures = await api.fixtures(this.state.player.id, store.id);
+    this.game.setStoreFixtures(store.id, fixtures);
     await api.enterStore(this.state.player.id, store.id).catch(() => null);
 
     this.closePanel();
-    this.game.enterInterior(store, fixtures, store.color);
-    this.toast(`Вы внутри «${store.name}». E у двери — выход`, 'success', 5000);
+    this.game.teleportInsideStore(store);
+    this.toast(`Вы вошли в «${store.name}». E у двери — выход на улицу`, 'success', 5000);
     this.showInteriorHud(store);
   }
 
-  /** Выход из магазина в город. */
+  /** Выход из магазина: игрок оказывается перед входом. */
   async exitInterior() {
-    if (!this.game.isInsideInterior()) return;
+    const store = this.game.insideStore;
+    if (!store) return;
     await api.exitStore(this.state.player.id).catch(() => null);
+    this.game.teleportToStore(store);
     this.game.exitInterior();
     this.hideInteriorHud();
-    this.toast('Вы вышли в город', 'info', 2600);
+    this.toast('Вы вышли на улицу', 'info', 2400);
   }
 
   /** Телепорт к магазину. */

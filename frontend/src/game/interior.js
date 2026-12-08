@@ -1,298 +1,270 @@
 import * as THREE from 'three';
+import { layoutFixtures, roomOf } from './interior-layout.js';
 
 /**
- * Внутреннее пространство магазина.
+ * Интерьер магазина, встроенный в само здание.
  *
- * Комната строится отдельно от города и размещается далеко в стороне,
- * поэтому при входе игрока достаточно скрыть город и показать интерьер.
- * Игрок ходит по торговому залу, обстановка (полки, холодильники, касса)
- * расставляется по слотам, купленным через панель обустройства.
+ * Это не отдельная сцена и не «другое измерение»: комната строится прямо внутри
+ * объёма здания в мировых координатах. Игрок входит через дверной проём на
+ * фасаде, видит улицу через дверь, а город продолжает рендериться вокруг.
+ *
+ * Обстановка расставляется по зонам: каждый тип предмета получает свою стену
+ * или участок, поэтому мебель не пересекается и не выходит за стены.
  */
-export class InteriorWorld {
-  constructor(scene) {
-    this.scene = scene;
+export class StoreInterior {
+  constructor(world, building) {
+    this.world = world;
+    this.building = building;
     this.group = new THREE.Group();
-    this.group.name = 'interior';
-    this.group.visible = false;
-    scene.add(this.group);
+    this.group.name = `interior-${building.id}`;
+    world.group.add(this.group);
 
-    this.origin = new THREE.Vector3(2000, 0, 0);
-    this.width = 22;
-    this.depth = 16;
-    this.wallHeight = 4.2;
-    this.size = 40;
     this.boxes = [];
-    this.fixtureMeshes = [];
-    this.lights = [];
-    this.store = null;
+    this.fixtures = [];
     this.active = false;
-    this.time = 0;
+    this.visible = false;
 
-    this.floorColor = 0x6b5a45;
-    this.wallColor = 0xd8d2c4;
-  }
+    // Геометрия помещения: отступ от внешних стен здания
+    this.wallThickness = 0.35;
+    this.innerHalfW = Math.max(3.0, building.halfW - this.wallThickness);
+    this.innerHalfD = Math.max(3.0, building.halfD - this.wallThickness);
+    this.floorY = 0.06;
+    this.ceilingY = Math.max(2.9, Math.min(building.height - 0.4, 4.6));
 
-  /** Строит интерьер под конкретный магазин и список обстановки. */
-  build(store, fixtures, districtColor) {
-    this.clear();
-    this.store = store;
-    this.active = true;
-    this.floorColor = new THREE.Color(districtColor ?? '#6b5a45').multiplyScalar(0.55).getHex();
-    this.group.visible = true;
-    this.group.position.copy(this.origin);
+    // Дверной проём на фасаде (+Z)
+    this.doorWidth = 2.6;
+    this.doorHeight = 2.5;
+    this.doorZ = building.z + building.halfD;
 
     this.buildShell();
-    this.buildFixtures(fixtures ?? []);
-    this.buildLighting();
-    return this;
-  }
-
-  clear() {
-    for (const child of [...this.group.children]) {
-      this.group.remove(child);
-      child.traverse((node) => {
-        if (node.geometry) node.geometry.dispose();
-        if (node.material) {
-          const materials = Array.isArray(node.material) ? node.material : [node.material];
-          materials.forEach((m) => {
-            if (m.map) m.map.dispose();
-            m.dispose();
-          });
-        }
-      });
-    }
-    this.boxes = [];
-    this.fixtureMeshes = [];
-    this.lights = [];
-    this.active = false;
     this.group.visible = false;
   }
 
-  buildShell() {
-    const halfW = this.width / 2;
-    const halfD = this.depth / 2;
+  /* ------------------------------------------------------------------ */
+  /*  Оболочка помещения                                                */
+  /* ------------------------------------------------------------------ */
 
-    // Пол с плиткой
-    const floorTexture = this.makeFloorTexture();
+  buildShell() {
+    const b = this.building;
     const floorMaterial = new THREE.MeshStandardMaterial({
-      map: floorTexture,
-      color: this.floorColor,
+      map: this.makeFloorTexture(),
+      color: 0x9a8b78,
       roughness: 0.85,
     });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(this.width, this.depth), floorMaterial);
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(this.innerHalfW * 2, this.innerHalfD * 2),
+      floorMaterial,
+    );
     floor.rotation.x = -Math.PI / 2;
+    floor.position.set(b.x, this.floorY, b.z);
     floor.receiveShadow = true;
     this.group.add(floor);
 
-    // Потолок
-    const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.95 });
-    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(this.width, this.depth), ceilingMaterial);
+    // Потолок и лампы
+    const ceiling = new THREE.Mesh(
+      new THREE.PlaneGeometry(this.innerHalfW * 2, this.innerHalfD * 2),
+      new THREE.MeshStandardMaterial({ color: 0x3a3f47, roughness: 0.95, side: THREE.DoubleSide }),
+    );
     ceiling.rotation.x = Math.PI / 2;
-    ceiling.position.y = this.wallHeight;
+    ceiling.position.set(b.x, this.ceilingY, b.z);
     this.group.add(ceiling);
 
-    // Стены
-    const wallMaterial = new THREE.MeshStandardMaterial({ color: this.wallColor, roughness: 0.9 });
-    const wallThickness = 0.3;
+    // Внутренние стены (чуть внутри фасада, чтобы не совпадать с внешними)
+    const wallMaterial = new THREE.MeshStandardMaterial({
+      color: 0xd6d0c2,
+      roughness: 0.92,
+      side: THREE.DoubleSide,
+    });
+    const t = this.wallThickness;
 
-    const back = new THREE.Mesh(new THREE.BoxGeometry(this.width, this.wallHeight, wallThickness), wallMaterial);
-    back.position.set(0, this.wallHeight / 2, -halfD);
-    back.receiveShadow = true;
-    back.castShadow = true;
-    this.group.add(back);
-    this.boxes.push({ x: 0, z: -halfD, halfW: this.width / 2, halfD: wallThickness / 2, height: this.wallHeight });
+    // Задняя стена
+    this.addWall(b.x, b.z - b.halfD + t / 2, this.innerHalfW * 2, t, wallMaterial, 'z');
+    // Левая и правая
+    this.addWall(b.x - b.halfW + t / 2, b.z, t, this.innerHalfD * 2, wallMaterial, 'x');
+    this.addWall(b.x + b.halfW - t / 2, b.z, t, this.innerHalfD * 2, wallMaterial, 'x');
 
-    const left = new THREE.Mesh(new THREE.BoxGeometry(wallThickness, this.wallHeight, this.depth), wallMaterial);
-    left.position.set(-halfW, this.wallHeight / 2, 0);
-    left.receiveShadow = true;
-    left.castShadow = true;
-    this.group.add(left);
-    this.boxes.push({ x: -halfW, z: 0, halfW: wallThickness / 2, halfD: this.depth / 2, height: this.wallHeight });
-
-    const right = new THREE.Mesh(new THREE.BoxGeometry(wallThickness, this.wallHeight, this.depth), wallMaterial);
-    right.position.set(halfW, this.wallHeight / 2, 0);
-    right.receiveShadow = true;
-    right.castShadow = true;
-    this.group.add(right);
-    this.boxes.push({ x: halfW, z: 0, halfW: wallThickness / 2, halfD: this.depth / 2, height: this.wallHeight });
-
-    // Передняя стена с проёмом двери по центру
-    const doorWidth = 3.2;
-    const sideWidth = (this.width - doorWidth) / 2;
+    // Фасадная стена с проёмом
+    const frontZ = b.z + b.halfD - t / 2;
+    const sideWidth = Math.max(0.5, this.innerHalfW - this.doorWidth / 2);
     for (const sign of [-1, 1]) {
-      const segment = new THREE.Mesh(
-        new THREE.BoxGeometry(sideWidth, this.wallHeight, wallThickness),
+      this.addWall(
+        b.x + sign * (this.doorWidth / 2 + sideWidth / 2),
+        frontZ,
+        sideWidth,
+        t,
         wallMaterial,
+        'z',
       );
-      segment.position.set(sign * (doorWidth / 2 + sideWidth / 2), this.wallHeight / 2, halfD);
-      segment.receiveShadow = true;
-      segment.castShadow = true;
-      this.group.add(segment);
-      this.boxes.push({
-        x: segment.position.x,
-        z: halfD,
-        halfW: sideWidth / 2,
-        halfD: wallThickness / 2,
-        height: this.wallHeight,
-      });
     }
-    // Перемычка над дверью
+    // Перемычка над дверью: визуальная, коллизий не создаёт
+    const lintelHeight = Math.max(0.2, this.ceilingY - this.doorHeight);
     const lintel = new THREE.Mesh(
-      new THREE.BoxGeometry(doorWidth, this.wallHeight - 2.8, wallThickness),
+      new THREE.BoxGeometry(this.doorWidth, lintelHeight, t),
       wallMaterial,
     );
-    lintel.position.set(0, this.wallHeight - (this.wallHeight - 2.8) / 2, halfD);
+    lintel.position.set(b.x, this.doorHeight + lintelHeight / 2, frontZ);
+    lintel.castShadow = true;
     this.group.add(lintel);
 
-    // Дверь: тёмный проём и подсвеченная рамка
-    const doorway = new THREE.Mesh(
-      new THREE.PlaneGeometry(doorWidth, 2.8),
-      new THREE.MeshStandardMaterial({
-        color: 0x9fc4e0,
-        emissive: new THREE.Color(0x9fc4e0),
-        emissiveIntensity: 0.45,
-        roughness: 0.4,
-      }),
-    );
-    doorway.position.set(0, 1.4, halfD + 0.02);
-    this.group.add(doorway);
-    this.doorway = doorway;
+    // Дверная рама и подсветка входа
+    const frameMaterial = new THREE.MeshStandardMaterial({
+      color: 0x4cc9a0,
+      emissive: new THREE.Color(0x4cc9a0),
+      emissiveIntensity: 1.1,
+      roughness: 0.5,
+    });
+    for (const sign of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, this.doorHeight, 0.22), frameMaterial);
+      post.position.set(b.x + sign * (this.doorWidth / 2), this.doorHeight / 2, frontZ);
+      this.group.add(post);
+    }
+    const top = new THREE.Mesh(new THREE.BoxGeometry(this.doorWidth + 0.3, 0.16, 0.22), frameMaterial);
+    top.position.set(b.x, this.doorHeight, frontZ);
+    this.group.add(top);
 
-    // Указатель выхода
-    const exitSign = new THREE.Mesh(
-      new THREE.BoxGeometry(2.4, 0.6, 0.12),
-      new THREE.MeshStandardMaterial({
-        color: 0x4cc9a0,
-        emissive: new THREE.Color(0x4cc9a0),
-        emissiveIntensity: 1.3,
-        roughness: 0.5,
-      }),
+    // Уличный навес над входом
+    const awning = new THREE.Mesh(
+      new THREE.BoxGeometry(this.doorWidth + 1.4, 0.12, 1.6),
+      new THREE.MeshStandardMaterial({ color: 0x2f9e78, roughness: 0.7 }),
     );
-    exitSign.position.set(0, 3.3, halfD - 0.25);
-    this.group.add(exitSign);
+    awning.position.set(b.x, this.doorHeight + 0.55, this.doorZ + 0.7);
+    awning.castShadow = true;
+    this.group.add(awning);
+
+    // Свет внутри
+    const light = new THREE.PointLight(0xfff2d8, 1.6, Math.max(12, this.innerHalfW * 3), 2);
+    light.position.set(b.x, this.ceilingY - 0.35, b.z);
+    this.group.add(light);
+    this.interiorLight = light;
+
+    // Свет у входа снаружи
+    const entryLight = new THREE.PointLight(0x9fe8cf, 0.9, 10, 2);
+    entryLight.position.set(b.x, this.doorHeight + 0.3, this.doorZ + 0.8);
+    this.group.add(entryLight);
+  }
+
+  addWall(x, z, width, depth, material, axis) {
+    const geometry = axis === 'z'
+      ? new THREE.BoxGeometry(width, this.ceilingY, depth)
+      : new THREE.BoxGeometry(depth, this.ceilingY, width);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, this.ceilingY / 2, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+
+    this.boxes.push({
+      x,
+      z,
+      halfW: (axis === 'z' ? width : depth) / 2,
+      halfD: (axis === 'z' ? depth : width) / 2,
+      height: this.ceilingY,
+    });
   }
 
   makeFloorTexture() {
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
+    canvas.width = 128;
+    canvas.height = 128;
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = 'rgba(0,0,0,0.14)';
     ctx.lineWidth = 3;
-    const cell = 64;
-    for (let x = 0; x <= 256; x += cell) {
+    for (let i = 0; i <= 128; i += 32) {
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 256);
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, 128);
       ctx.stroke();
-    }
-    for (let y = 0; y <= 256; y += cell) {
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(256, y);
+      ctx.moveTo(0, i);
+      ctx.lineTo(128, i);
       ctx.stroke();
     }
     const texture = new THREE.CanvasTexture(canvas);
     texture.wrapS = THREE.RepeatWrapping;
     texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(5, 4);
+    texture.repeat.set(4, 3);
     texture.colorSpace = THREE.SRGBColorSpace;
     return texture;
   }
 
-  buildLighting() {
-    const ambient = new THREE.PointLight(0xfff4e0, 1.5, 30, 2);
-    ambient.position.set(0, this.wallHeight - 0.6, 0);
-    this.group.add(ambient);
-    this.lights.push(ambient);
-
-    for (const x of [-6, 6]) {
-      const light = new THREE.PointLight(0xffffff, 0.9, 22, 2);
-      light.position.set(x, this.wallHeight - 0.8, 0);
-      this.group.add(light);
-      this.lights.push(light);
-
-      const lampMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6, 0.12, 0.9),
-        new THREE.MeshStandardMaterial({
-          color: 0xfff6dd,
-          emissive: new THREE.Color(0xfff0c0),
-          emissiveIntensity: 1.4,
-          roughness: 0.4,
-        }),
-      );
-      lampMesh.position.set(x, this.wallHeight - 0.15, 0);
-      this.group.add(lampMesh);
-    }
-  }
+  /* ------------------------------------------------------------------ */
+  /*  Расстановка обстановки по зонам                                   */
+  /* ------------------------------------------------------------------ */
 
   /**
-   * Расстановка обстановки по слотам. Слоты идут вдоль стен,
-   * поэтому зал остаётся проходимым по центру.
+   * Габариты предметов. Используются и для отрисовки, и для проверки
+   * занятости места, поэтому мебель никогда не пересекается.
    */
-  slotPosition(slotIndex) {
-    const halfW = this.width / 2;
-    const halfD = this.depth / 2;
-    const along = Math.floor(slotIndex / 8);
-    const index = slotIndex % 8;
-    const step = 2.0;
-
-    switch (along % 4) {
-      case 0: // левая стена
-        return { x: -halfW + 1.0, z: -halfD + 3 + index * step, rotation: Math.PI / 2 };
-      case 1: // правая стена
-        return { x: halfW - 1.0, z: -halfD + 3 + index * step, rotation: -Math.PI / 2 };
-      case 2: // задняя стена
-        return { x: -halfW + 3 + index * step * 1.1, z: -halfD + 1.0, rotation: 0 };
-      default: // середина зала
-        return { x: -halfW + 4 + index * step, z: halfD - 4, rotation: Math.PI };
+  /** Перестраивает обстановку по текущему списку купленных предметов. */
+  setFixtures(fixtures) {
+    for (const child of [...this.group.children]) {
+      if (child.userData.isFixture) {
+        this.group.remove(child);
+        child.traverse((node) => {
+          if (node.geometry) node.geometry.dispose();
+          if (node.material) {
+            const materials = Array.isArray(node.material) ? node.material : [node.material];
+            materials.forEach((m) => m.dispose());
+          }
+        });
+      }
     }
+    this.boxes = this.boxes.filter((box) => !box.isFixture);
+    this.fixtures = [];
+
+    // Вся геометрия расстановки вынесена в чистый модуль interior-layout.js
+    const room = roomOf(this.building);
+    this.room = room;
+    const { placed, skipped } = layoutFixtures(fixtures ?? [], room);
+
+    for (const item of placed) {
+      this.addFixture(item.fixture, item);
+      this.fixtures.push(item.fixture);
+    }
+    this.skippedFixtures = skipped;
+    this.group.visible = this.active;
   }
 
-  buildFixtures(fixtures) {
-    const sorted = [...fixtures].sort((a, b) => a.slotIndex - b.slotIndex);
-    for (const fixture of sorted) {
-      const slot = this.slotPosition(fixture.slotIndex);
-      this.addFixtureMesh(fixture, slot);
-    }
-    // Прилавок у входа есть всегда
-    this.addCounterAt(0, this.depth / 2 - 3.2);
+  /** Свободные места под обстановку ещё есть. */
+  hasFreeSpace() {
+    return !this.skippedFixtures || this.skippedFixtures.length === 0;
   }
-
-  addFixtureMesh(fixture, slot) {
+  addFixture(fixture, slot) {
     const group = new THREE.Group();
+    group.userData.isFixture = true;
     group.position.set(slot.x, 0, slot.z);
     group.rotation.y = slot.rotation ?? 0;
+    group.userData.fixture = fixture;
 
-    let halfW = 1.0;
-    let halfD = 0.5;
-    let blocking = true;
+    // Габариты приходят из модуля расстановки — совпадают с проверкой пересечений
+    const halfW = slot.halfW ?? 0.8;
+    const halfD = slot.halfD ?? 0.5;
+    let blocking = !slot.onCeiling;
 
     switch (fixture.type) {
       case 'SHELF': {
-        halfW = 1.25;
-        halfD = 0.45;
-        const frameMaterial = new THREE.MeshStandardMaterial({ color: 0x8a7355, roughness: 0.75 });
-        const back = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.2, 0.16), frameMaterial);
-        back.position.set(0, 1.1, -0.32);
+        const frame = new THREE.MeshStandardMaterial({ color: 0x8a7355, roughness: 0.75 });
+        const back = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.1, 0.14), frame);
+        back.position.set(0, 1.05, -0.3);
         back.castShadow = true;
         group.add(back);
         for (let i = 0; i < 4; i++) {
-          const board = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.09, 0.8), frameMaterial);
-          board.position.set(0, 0.35 + i * 0.55, 0);
+          const board = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 0.72), frame);
+          board.position.set(0, 0.32 + i * 0.52, 0);
           board.castShadow = true;
           board.receiveShadow = true;
           group.add(board);
-          // Товары на полке
           for (let g = 0; g < 4; g++) {
-            const boxColor = [0xd9534f, 0x5bc0de, 0x5cb85c, 0xf0ad4e, 0x9b59b6][(i + g) % 5];
             const goods = new THREE.Mesh(
-              new THREE.BoxGeometry(0.32, 0.32, 0.3),
-              new THREE.MeshStandardMaterial({ color: boxColor, roughness: 0.7 }),
+              new THREE.BoxGeometry(0.3, 0.3, 0.28),
+              new THREE.MeshStandardMaterial({
+                color: [0xd9534f, 0x5bc0de, 0x5cb85c, 0xf0ad4e, 0x9b59b6][(i + g) % 5],
+                roughness: 0.7,
+              }),
             );
-            goods.position.set(-0.9 + g * 0.6, 0.35 + i * 0.55 + 0.21, 0.05);
+            goods.position.set(-0.86 + g * 0.57, 0.32 + i * 0.52 + 0.2, 0.05);
             goods.castShadow = true;
             group.add(goods);
           }
@@ -300,51 +272,46 @@ export class InteriorWorld {
         break;
       }
       case 'FRIDGE': {
-        halfW = 0.75;
-        halfD = 0.55;
-        const bodyMaterial = new THREE.MeshStandardMaterial({
-          color: 0xd9e6f2,
-          roughness: 0.28,
-          metalness: 0.35,
-        });
-        const body = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.4, 1.0), bodyMaterial);
-        body.position.y = 1.2;
+        const body = new THREE.Mesh(
+          new THREE.BoxGeometry(1.35, 2.2, 0.95),
+          new THREE.MeshStandardMaterial({ color: 0xd9e6f2, roughness: 0.28, metalness: 0.35 }),
+        );
+        body.position.y = 1.1;
         body.castShadow = true;
         group.add(body);
         const glass = new THREE.Mesh(
-          new THREE.PlaneGeometry(1.15, 2.0),
+          new THREE.PlaneGeometry(1.1, 1.85),
           new THREE.MeshStandardMaterial({
             color: 0x9fd8f0,
             emissive: new THREE.Color(0x9fd8f0),
-            emissiveIntensity: 0.7,
+            emissiveIntensity: 0.65,
             transparent: true,
-            opacity: 0.75,
+            opacity: 0.72,
             roughness: 0.15,
           }),
         );
-        glass.position.set(0, 1.25, 0.52);
+        glass.position.set(0, 1.15, 0.49);
         group.add(glass);
         break;
       }
       case 'COUNTER': {
-        halfW = 1.4;
-        halfD = 0.6;
-        const counterMaterial = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.7 });
-        const base = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.05, 1.1), counterMaterial);
-        base.position.y = 0.52;
+        const base = new THREE.Mesh(
+          new THREE.BoxGeometry(2.8, 1.02, 1.05),
+          new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.7 }),
+        );
+        base.position.y = 0.51;
         base.castShadow = true;
         base.receiveShadow = true;
         group.add(base);
         const top = new THREE.Mesh(
-          new THREE.BoxGeometry(3.0, 0.12, 1.25),
+          new THREE.BoxGeometry(2.95, 0.11, 1.18),
           new THREE.MeshStandardMaterial({ color: 0x2f3a48, roughness: 0.35, metalness: 0.4 }),
         );
-        top.position.y = 1.1;
+        top.position.y = 1.08;
         top.castShadow = true;
         group.add(top);
-        // Кассовый аппарат
         const register = new THREE.Mesh(
-          new THREE.BoxGeometry(0.6, 0.4, 0.5),
+          new THREE.BoxGeometry(0.55, 0.38, 0.45),
           new THREE.MeshStandardMaterial({
             color: 0x4cc9a0,
             emissive: new THREE.Color(0x4cc9a0),
@@ -352,69 +319,64 @@ export class InteriorWorld {
             roughness: 0.5,
           }),
         );
-        register.position.set(0.7, 1.35, 0);
+        register.position.set(0.75, 1.33, 0);
         group.add(register);
         break;
       }
       case 'LIGHT': {
-        blocking = false;
         const lamp = new THREE.Mesh(
-          new THREE.BoxGeometry(2.2, 0.14, 0.8),
+          new THREE.BoxGeometry(2.0, 0.12, 0.7),
           new THREE.MeshStandardMaterial({
             color: 0xfff6dd,
             emissive: new THREE.Color(0xffe9a8),
-            emissiveIntensity: 1.8,
+            emissiveIntensity: 1.7,
             roughness: 0.4,
           }),
         );
-        lamp.position.set(0, this.wallHeight - 0.2, 0);
+        lamp.position.y = this.ceilingY - 0.18;
         group.add(lamp);
-        const glow = new THREE.PointLight(0xfff0c0, 1.1, 14, 2);
-        glow.position.set(0, this.wallHeight - 0.5, 0);
+        const glow = new THREE.PointLight(0xfff0c0, 0.85, 11, 2);
+        glow.position.y = this.ceilingY - 0.45;
         group.add(glow);
+        blocking = false;
         break;
       }
       case 'DECOR': {
-        halfW = 0.6;
-        halfD = 0.6;
-        // Растение в кадке
         const pot = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42, 0.32, 0.6, 10),
+          new THREE.CylinderGeometry(0.4, 0.3, 0.55, 10),
           new THREE.MeshStandardMaterial({ color: 0xa35a3a, roughness: 0.85 }),
         );
-        pot.position.y = 0.3;
+        pot.position.y = 0.28;
         pot.castShadow = true;
         group.add(pot);
         const leaves = new THREE.Mesh(
-          new THREE.ConeGeometry(0.75, 1.5, 8),
+          new THREE.ConeGeometry(0.7, 1.4, 8),
           new THREE.MeshStandardMaterial({ color: 0x3f7a44, roughness: 0.9 }),
         );
-        leaves.position.y = 1.35;
+        leaves.position.y = 1.25;
         leaves.castShadow = true;
         group.add(leaves);
         break;
       }
       case 'WAREHOUSE_RACK': {
-        halfW = 1.25;
-        halfD = 0.55;
         const metal = new THREE.MeshStandardMaterial({ color: 0x7c8794, roughness: 0.5, metalness: 0.55 });
-        for (const x of [-1.1, 1.1]) {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 0.12), metal);
-          post.position.set(x, 1.3, 0);
+        for (const x of [-1.05, 1.05]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.4, 0.1), metal);
+          post.position.set(x, 1.2, 0);
           post.castShadow = true;
           group.add(post);
         }
         for (let i = 0; i < 4; i++) {
-          const board = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 1.0), metal);
-          board.position.set(0, 0.5 + i * 0.65, 0);
+          const board = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.09, 0.92), metal);
+          board.position.set(0, 0.45 + i * 0.6, 0);
           board.castShadow = true;
           board.receiveShadow = true;
           group.add(board);
           const crate = new THREE.Mesh(
-            new THREE.BoxGeometry(0.85, 0.5, 0.7),
+            new THREE.BoxGeometry(0.8, 0.45, 0.65),
             new THREE.MeshStandardMaterial({ color: 0xa9885e, roughness: 0.9 }),
           );
-          crate.position.set(-0.6 + (i % 2) * 1.1, 0.5 + i * 0.65 + 0.3, 0);
+          crate.position.set(-0.55 + (i % 2) * 1.0, 0.45 + i * 0.6 + 0.27, 0);
           crate.castShadow = true;
           group.add(crate);
         }
@@ -422,117 +384,85 @@ export class InteriorWorld {
       }
       default: {
         const box = new THREE.Mesh(
-          new THREE.BoxGeometry(1.6, 1.6, 1.0),
+          new THREE.BoxGeometry(1.5, 1.5, 0.95),
           new THREE.MeshStandardMaterial({ color: 0x9aa4b2, roughness: 0.8 }),
         );
-        box.position.y = 0.8;
+        box.position.y = 0.75;
         box.castShadow = true;
         group.add(box);
       }
     }
 
-    group.userData.fixture = fixture;
     this.group.add(group);
-    this.fixtureMeshes.push(group);
 
     if (blocking) {
       this.boxes.push({
-        x: this.origin.x + slot.x,
-        z: this.origin.z + slot.z,
-        halfW: halfW + 0.1,
-        halfD: halfD + 0.1,
+        x: slot.x,
+        z: slot.z,
+        halfW: halfW + 0.05,
+        halfD: halfD + 0.05,
         height: 2,
+        isFixture: true,
       });
     }
   }
 
-  addCounterAt(localX, localZ) {
-    const counter = new THREE.Group();
-    counter.position.set(localX, 0, localZ);
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(3.4, 1.05, 1.1),
-      new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.7 }),
-    );
-    base.position.y = 0.52;
-    base.castShadow = true;
-    base.receiveShadow = true;
-    counter.add(base);
-    const top = new THREE.Mesh(
-      new THREE.BoxGeometry(3.6, 0.12, 1.25),
-      new THREE.MeshStandardMaterial({ color: 0x2f3a48, roughness: 0.35, metalness: 0.4 }),
-    );
-    top.position.y = 1.1;
-    top.castShadow = true;
-    counter.add(top);
-    this.group.add(counter);
-    this.boxes.push({
-      x: this.origin.x + localX,
-      z: this.origin.z + localZ,
-      halfW: 1.8,
-      halfD: 0.62,
-      height: 1.2,
-    });
+  /* ------------------------------------------------------------------ */
+  /*  Взаимодействие                                                    */
+  /* ------------------------------------------------------------------ */
+
+  setActive(active) {
+    this.active = active;
+    this.group.visible = active;
   }
 
-  /** Точка появления внутри магазина — у входа. */
+  /** Точка появления при входе — сразу за дверью внутри зала. */
   spawnPoint() {
-    return { x: this.origin.x, z: this.origin.z + this.depth / 2 - 1.8 };
+    return {
+      x: this.building.x,
+      z: this.building.z + this.innerHalfD - 1.6,
+    };
   }
 
-  /** Находится ли позиция рядом с дверью (для выхода). */
+  /** Игрок стоит в дверном проёме или рядом с ним. */
   isNearDoor(x, z) {
-    const localX = x - this.origin.x;
-    const localZ = z - this.origin.z;
-    return Math.abs(localX) < 2.4 && localZ > this.depth / 2 - 3.0;
+    return Math.abs(x - this.building.x) < this.doorWidth / 2 + 1.2
+      && z > this.building.z + this.innerHalfD - 3.4;
   }
 
-  /** Коллизии внутри помещения: стены и обстановка. */
-  resolveCollision(x, z, radius = 0.85) {
-    let px = x;
-    let pz = z;
-    for (let pass = 0; pass < 3; pass++) {
-      let moved = false;
-      for (const box of this.boxes) {
-        const minX = box.x - box.halfW - radius;
-        const maxX = box.x + box.halfW + radius;
-        const minZ = box.z - box.halfD - radius;
-        const maxZ = box.z + box.halfD + radius;
-        if (px > minX && px < maxX && pz > minZ && pz < maxZ) {
-          const dxLeft = px - minX;
-          const dxRight = maxX - px;
-          const dzTop = pz - minZ;
-          const dzBottom = maxZ - pz;
-          const min = Math.min(dxLeft, dxRight, dzTop, dzBottom);
-          if (min === dxLeft) px = minX;
-          else if (min === dxRight) px = maxX;
-          else if (min === dzTop) pz = minZ;
-          else pz = maxZ;
-          moved = true;
-        }
-      }
-      if (!moved) break;
-    }
-    return { x: px, z: pz };
-  }
-
-  isInsideBuilding() {
-    return false;
-  }
-
-  findNearestInteractable() {
-    return null;
+  /**
+   * Точка считается «внутри», если она в пределах зала или в дверном проёме.
+   * Допуск по Z нужен, чтобы интерфейс магазина включался уже на пороге,
+   * а не только в глубине зала.
+   */
+  contains(x, z) {
+    const inWidth = Math.abs(x - this.building.x) < this.innerHalfW + 0.2;
+    const inDoorway = Math.abs(x - this.building.x) < this.doorWidth / 2
+      && z > this.building.z + this.innerHalfD - 0.5
+      && z < this.building.z + this.building.halfD + 1.2;
+    const inDepth = Math.abs(z - this.building.z) < this.innerHalfD;
+    return inWidth && (inDepth || inDoorway);
   }
 
   update(time) {
-    this.time = time;
-    if (!this.active) return;
-    if (this.doorway) {
-      this.doorway.material.emissiveIntensity = 0.35 + 0.2 * Math.sin(time * 2.2);
+    if (this.interiorLight) {
+      this.interiorLight.intensity = 1.5 + 0.12 * Math.sin(time * 1.8);
     }
   }
 
   dispose() {
-    this.clear();
-    this.scene.remove(this.group);
+    this.world.group.remove(this.group);
+    this.group.traverse((node) => {
+      if (node.geometry) node.geometry.dispose();
+      if (node.material) {
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        materials.forEach((m) => {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        });
+      }
+    });
+    this.boxes = [];
+    this.fixtures = [];
   }
 }

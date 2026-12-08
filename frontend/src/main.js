@@ -112,6 +112,8 @@ async function enterGame(gameState) {
   const layout = await api.cityLayout(gameState.player.id);
   game.setLayoutData(layout);
   game.loadCity(layout, { x: gameState.player.x, z: gameState.player.z });
+  game.setStores(gameState.stores);
+  await ui.loadAllFixtures();
 
   qs('#loading-screen').classList.add('hidden');
   qs('#hud').classList.remove('hidden');
@@ -144,12 +146,7 @@ async function enterGame(gameState) {
   if (gameState.player.insideStoreId) {
     const store = gameState.stores.find((entry) => entry.id === gameState.player.insideStoreId);
     if (store) {
-      try {
-        const fixtures = await api.fixtures(gameState.player.id, store.id);
-        game.enterInterior(store, fixtures, store.color);
-      } catch {
-        /* если не удалось — остаёмся в городе */
-      }
+      game.teleportInsideStore(store);
     }
   }
 
@@ -232,7 +229,6 @@ function startTimers() {
       /* временная ошибка сети — пропускаем цикл */
     }
   }, 6000);
-
   state.clockTimer = setInterval(() => {
     state.ui.updateClock();
     if (!state.ui.currentPanel && state.ui.state?.player) {
