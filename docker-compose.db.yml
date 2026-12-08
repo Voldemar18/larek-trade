@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: larek-db
+    environment:
+      POSTGRES_DB: larek
+      POSTGRES_USER: larek
+      POSTGRES_PASSWORD: larek
+    ports:
+      - "55432:5432"
+    volumes:
+      - larek-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U larek -d larek"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  larek-pgdata:

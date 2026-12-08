@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: larek-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-larek}
+      POSTGRES_USER: ${POSTGRES_USER:-larek}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-larek}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - larek-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-larek} -d ${POSTGRES_DB:-larek}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: larek-app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-larek}
+      DB_USERNAME: ${POSTGRES_USER:-larek}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-larek}
+      SERVER_PORT: 8080
+      GAME_CLOCK_ENABLED: ${GAME_CLOCK_ENABLED:-true}
+      GAME_TICK_SECONDS: ${GAME_TICK_SECONDS:-45}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  larek-pgdata:
