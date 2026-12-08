@@ -126,7 +126,8 @@ export class PlayerController {
     };
     this.onMouseMove = (event) => {
       if (!this.enabled) return;
-      if (!this.pointerLocked && !this.dragging) return;
+      // Обзор мышью: либо захвачен курсор, либо зажата ЛКМ/ПКМ, либо зажат Ctrl.
+      if (!this.pointerLocked && !this.dragging && !event.ctrlKey) return;
       const sensitivity = 0.0024;
       this.yaw -= event.movementX * sensitivity;
       this.pitch = Math.max(-0.42, Math.min(1.05, this.pitch + event.movementY * sensitivity));
